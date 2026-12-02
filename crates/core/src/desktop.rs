@@ -105,6 +105,14 @@ pub fn is_running(ctx: &Ctx) -> bool {
     process::desktop_running().unwrap_or(true)
 }
 
+/// Time remaining until the earliest recently-active account leaves the switch grace window.
+pub(crate) fn next_grace_expiry(ctx: &Ctx) -> Option<Duration> {
+    let grace = Duration::from_secs_f64(ctx.config().switch_grace_seconds.max(0.0));
+    let mut recent = ctx.caches.recent_accounts.lock().unwrap();
+    recent.retain(|_, t| t.elapsed() <= grace);
+    recent.values().map(|t| grace.saturating_sub(t.elapsed())).min()
+}
+
 /// Why Claude could not be made ready for a change to its sign-in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotReady {
