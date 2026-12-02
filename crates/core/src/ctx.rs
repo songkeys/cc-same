@@ -140,6 +140,22 @@ impl Ctx {
         Ok(())
     }
 
+    /// Drop in-memory parsed session/transcript caches when the background watcher is idle.
+    /// The next sync repopulates them lazily from disk.
+    pub fn clear_idle_caches(&self) {
+        let mut records = self.caches.records.lock().unwrap();
+        if !records.is_empty() {
+            records.clear();
+            records.shrink_to_fit();
+        }
+        *self.caches.transcripts.lock().unwrap() = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_record_count(&self) -> usize {
+        self.caches.records.lock().unwrap().values().map(HashMap::len).sum()
+    }
+
     pub fn log(&self, msg: impl AsRef<str>) {
         self.logger.log(msg);
     }
