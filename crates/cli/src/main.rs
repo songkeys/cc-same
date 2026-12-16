@@ -329,6 +329,11 @@ fn doctor(ctx: &Ctx) -> Result<()> {
     let open = ov.app.open_account.as_deref().map(|a| format!("; open account: {}", email_or_id(&ov, a)));
     println!("{desktop}{}", open.unwrap_or_default());
     println!("Background sync: {}", service_line(&ov));
+    if let Some(note) = cc_same_core::msix::doctor_note(&ctx.paths) {
+        let mut chars = note.chars();
+        let first = chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+        println!("  ! {first}{}", chars.as_str());
+    }
     for sv in &ov.surfaces {
         println!();
         println!("{} sessions ({})", sv.surface.title(), sv.surface.dir_name());
@@ -479,6 +484,10 @@ fn sync(ctx: &Ctx, yes: bool) -> Result<()> {
 }
 
 fn install(ctx: &Ctx, yes: bool) -> Result<()> {
+    // `service::install` refuses as well; asking first spares the first sync.
+    if let Some(why) = cc_same_core::msix::install_blocker(&ctx.paths) {
+        bail!("not installing: {why}");
+    }
     let (plan, _, _) = plan::build_plan(ctx, None, None);
     let labels = cc_same_core::scan::account_labels(ctx);
     println!("First sync:");

@@ -76,7 +76,12 @@ impl Heartbeat {
 }
 
 /// Copy `exe` into `<state>/bin` and register it to run `watch` at login, starting it now.
+/// Refused from inside a Store package such as Claude Desktop's, where both would be redirected
+/// out of Windows' sight ([`crate::msix`]).
 pub fn install(ctx: &Ctx, exe: &Path, name: &str) -> Result<PathBuf> {
+    if let Some(why) = crate::msix::install_blocker(&ctx.paths) {
+        anyhow::bail!("not installing: {why}");
+    }
     let bin = ctx.paths.bin_dir();
     fsx::create_private_dir_all(&bin)?;
     let installed = bin.join(name);

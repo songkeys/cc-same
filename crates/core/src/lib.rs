@@ -26,6 +26,7 @@ pub mod fsx;
 pub mod logins;
 pub mod merge;
 pub mod model;
+pub mod msix;
 pub mod notify;
 pub mod paths;
 pub mod plan;
