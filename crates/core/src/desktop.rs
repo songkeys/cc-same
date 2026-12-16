@@ -170,7 +170,7 @@ pub fn quit(ctx: &Ctx, timeout: Duration, watch: &Watch) -> anyhow::Result<()> {
     if ctx.fake.running.is_some() {
         return Ok(());
     }
-    let mut log = QuitLog::start(&ctx.paths.desktop_logs.join("main.log"));
+    let mut log = QuitLog::start(&live_log(ctx));
     process::ask_to_quit();
     wait_for_quit(process::app_running, &mut log, (timeout, CONFIRM_TIMEOUT), watch)
 }
@@ -291,7 +291,8 @@ pub fn last_known_account(ctx: &Ctx) -> Option<String> {
 pub struct InitLine {
     pub acct: String,
     pub org: String,
-    /// `<log file name>@<byte offset>`: changes whenever Desktop loads a session list again.
+    /// `<log file path>@<byte offset>`: changes whenever Desktop loads a session list again.
+    /// The path, not only the file name, as two folders can each hold a `main.log`.
     pub marker: String,
     /// When Desktop wrote it (Unix seconds), when its timestamp can be read.
     pub at: Option<f64>,
@@ -313,14 +314,23 @@ fn log_files(ctx: &Ctx) -> Vec<(std::time::SystemTime, PathBuf)> {
     files
 }
 
+/// The `main.log` Desktop writes to now: the newest one in the folders `log_files` reads.
+fn live_log(ctx: &Ctx) -> PathBuf {
+    log_files(ctx)
+        .into_iter()
+        .map(|(_, path)| path)
+        .find(|path| path.file_name().is_some_and(|n| n == "main.log"))
+        .unwrap_or_else(|| ctx.paths.desktop_logs.join("main.log"))
+}
+
 pub fn last_init(ctx: &Ctx) -> Option<InitLine> {
     let files = log_files(ctx);
     let mut scans = ctx.caches.log_scan.lock().unwrap();
     for (_, path) in files.into_iter().take(4) {
         let scan = scans.entry(path.clone()).or_default();
         if let Some((acct, org)) = scan_log(&path, scan) {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            return Some(InitLine { acct, org, marker: format!("{name}@{}", scan.found_at), at: scan.found_time });
+            let marker = format!("{}@{}", path.display(), scan.found_at);
+            return Some(InitLine { acct, org, marker, at: scan.found_time });
         }
     }
     None
@@ -845,6 +855,28 @@ mod tests {
         assert_eq!(last_init_pair(&ctx), Some((ACCT.into(), ORG_A.into())), "only the old log so far");
         fs::write(new_dir.join("main.log"), init_line(ORG_B)).unwrap();
         assert_eq!(last_init_pair(&ctx), Some((ACCT.into(), ORG_B.into())));
+    }
+
+    /// Quitting is followed in the `main.log` Desktop writes to now, wherever that is, and the
+    /// line found in one folder's `main.log` is not mistaken for the same place in another's.
+    #[test]
+    fn quit_follows_the_newest_main_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old_dir, new_dir) = (tmp.path().join("data").join("logs"), tmp.path().join("Local").join("Logs"));
+        let ctx = log_ctx(tmp.path(), &old_dir, std::slice::from_ref(&new_dir));
+        assert_eq!(live_log(&ctx), old_dir.join("main.log"), "no log yet: the usual place");
+        let (old, new) = (old_dir.join("main.log"), new_dir.join("main.log"));
+        fs::write(&old, init_line(ORG_A)).unwrap();
+        set_mtime(&old, 1_000);
+        let old_marker = last_init(&ctx).unwrap().marker;
+        // A rotated log is newer than the stale folder's, but is not the one written to now.
+        fs::write(new_dir.join("main1.log"), noise("rotated", 100)).unwrap();
+        set_mtime(&new_dir.join("main1.log"), 3_000);
+        fs::write(&new, init_line(ORG_A)).unwrap();
+        set_mtime(&new, 2_000);
+        assert_eq!(live_log(&ctx), new);
+        let new_marker = last_init(&ctx).unwrap().marker;
+        assert_ne!(old_marker, new_marker, "the same offset in another folder's main.log");
     }
 
     /// Desktop rotates `main.log` to `main1.log` (and so on) at about 10 MB. The file called

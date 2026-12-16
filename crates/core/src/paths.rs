@@ -47,9 +47,8 @@ impl Paths {
             dir
         });
         let mut paths = Paths::new(user_data, state_dir);
-        if env_path("CC_SAME_USER_DATA").is_none() && env_path("CC_SAME_DESKTOP_LOG_DIR").is_none() {
-            paths.extra_desktop_logs = extra_desktop_logs(&paths.desktop_logs);
-        }
+        let local = if cfg!(windows) { dirs::data_local_dir() } else { None };
+        paths.extra_desktop_logs = extra_desktop_logs(&paths.desktop_logs, env_path, local);
         paths
     }
 
@@ -230,19 +229,20 @@ fn is_claude_package(family: &str) -> bool {
 }
 
 /// Log folders besides the usual one. A Store build of Desktop writes `main.log` to
-/// `%LOCALAPPDATA%\Claude\Logs`, while the `main.log` in `<data>\logs` can stand still for
-/// months; read alone, that one names an account and organization from a long-gone start.
-fn extra_desktop_logs(desktop_logs: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if cfg!(windows) {
-        if let Some(local) = dirs::data_local_dir() {
-            let dir = local.join("Claude").join("Logs");
-            if dir != desktop_logs {
-                out.push(dir);
-            }
-        }
+/// `%LOCALAPPDATA%\Claude\Logs` (`local` is `%LOCALAPPDATA%`, on Windows only), while the
+/// `main.log` in `<data>\logs` can stand still for months; read alone, that one names an account
+/// and organization from a long-gone start. None when `CC_SAME_USER_DATA` or
+/// `CC_SAME_DESKTOP_LOG_DIR` is set (`var` reads them), so tests and scripts that point somewhere
+/// read only that.
+fn extra_desktop_logs(
+    desktop_logs: &Path,
+    var: impl Fn(&str) -> Option<PathBuf>,
+    local: Option<PathBuf>,
+) -> Vec<PathBuf> {
+    if var("CC_SAME_USER_DATA").is_some() || var("CC_SAME_DESKTOP_LOG_DIR").is_some() {
+        return Vec::new();
     }
-    out
+    local.map(|local| local.join("Claude").join("Logs")).into_iter().filter(|dir| dir != desktop_logs).collect()
 }
 
 fn default_desktop_logs(user_data: &Path) -> PathBuf {
@@ -348,5 +348,26 @@ mod tests {
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join(".user-data-left.claude_pzs8sxrjxfjjc"), "").unwrap();
         assert_eq!(newest_windows_user_data(Some(&roaming), Some(&local)), Some(new));
+    }
+
+    /// The Store build's log folder is read besides the usual one, unless the data or log folder
+    /// was pointed at: then only that is read.
+    #[test]
+    fn the_store_log_folder_is_read_unless_a_folder_is_pointed_at() {
+        let local = PathBuf::from("Local");
+        let usual = PathBuf::from("Roaming").join("Claude").join("logs");
+        let store = local.join("Claude").join("Logs");
+        let none = |_: &str| None;
+        assert_eq!(extra_desktop_logs(&usual, none, Some(local.clone())), vec![store.clone()]);
+        assert_eq!(extra_desktop_logs(&usual, none, None), Vec::<PathBuf>::new(), "not on Windows");
+        assert_eq!(
+            extra_desktop_logs(&store, none, Some(local.clone())),
+            Vec::<PathBuf>::new(),
+            "already the usual one"
+        );
+        for key in ["CC_SAME_USER_DATA", "CC_SAME_DESKTOP_LOG_DIR"] {
+            let var = |k: &str| (k == key).then(|| PathBuf::from("elsewhere"));
+            assert_eq!(extra_desktop_logs(&usual, var, Some(local.clone())), Vec::<PathBuf>::new(), "{key}");
+        }
     }
 }
