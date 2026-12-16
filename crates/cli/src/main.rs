@@ -68,6 +68,10 @@ enum Cmd {
     Install {
         #[arg(short, long)]
         yes: bool,
+        /// On Windows, install even from inside an app package (such as from a Claude Code
+        /// session in the Store build of Claude), which may hide the agent from Windows
+        #[arg(long)]
+        allow_packaged: bool,
     },
     /// Stop background syncing (every account keeps its full copy)
     Uninstall,
@@ -203,7 +207,7 @@ fn run(cli: Cli) -> Result<()> {
             watch::run(&ctx, &opts, &AtomicBool::new(false));
             Ok(())
         }
-        Cmd::Install { yes } => install(&ctx, yes),
+        Cmd::Install { yes, allow_packaged } => install(&ctx, yes, allow_packaged),
         Cmd::Uninstall => {
             service::uninstall(&ctx)?;
             println!("Background sync removed. Every account keeps its full copy of your sessions.");
@@ -329,10 +333,8 @@ fn doctor(ctx: &Ctx) -> Result<()> {
     let open = ov.app.open_account.as_deref().map(|a| format!("; open account: {}", email_or_id(&ov, a)));
     println!("{desktop}{}", open.unwrap_or_default());
     println!("Background sync: {}", service_line(&ov));
-    if let Some(note) = cc_same_core::msix::doctor_note(&ctx.paths) {
-        let mut chars = note.chars();
-        let first = chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
-        println!("  ! {first}{}", chars.as_str());
+    for note in cc_same_core::msix::doctor_notes(&ctx.paths) {
+        println!("  ! {note}");
     }
     for sv in &ov.surfaces {
         println!();
@@ -483,9 +485,9 @@ fn sync(ctx: &Ctx, yes: bool) -> Result<()> {
     Ok(())
 }
 
-fn install(ctx: &Ctx, yes: bool) -> Result<()> {
-    // `service::install` refuses as well; asking first spares the first sync.
-    if let Some(why) = cc_same_core::msix::install_blocker(&ctx.paths) {
+fn install(ctx: &Ctx, yes: bool, allow_packaged: bool) -> Result<()> {
+    // `service::install_with` refuses as well; asking first spares the first sync.
+    if let Some(why) = cc_same_core::msix::install_refusal(&ctx.paths, allow_packaged) {
         bail!("not installing: {why}");
     }
     let (plan, _, _) = plan::build_plan(ctx, None, None);
@@ -509,7 +511,7 @@ fn install(ctx: &Ctx, yes: bool) -> Result<()> {
     } else {
         (exe, if cfg!(windows) { "cc-same.exe" } else { "cc-same" })
     };
-    let installed = service::install(ctx, &source, name)?;
+    let installed = service::install_with(ctx, &source, name, allow_packaged)?;
     println!("Background sync is on ({}).", installed.display());
     println!("Log: {}", ctx.paths.log_file.display());
     if !out.seeded_while_loaded.is_empty() {

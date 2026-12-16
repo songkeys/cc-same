@@ -77,9 +77,15 @@ impl Heartbeat {
 
 /// Copy `exe` into `<state>/bin` and register it to run `watch` at login, starting it now.
 /// Refused from inside a Store package such as Claude Desktop's, where both would be redirected
-/// out of Windows' sight ([`crate::msix`]).
+/// out of Windows' sight ([`crate::msix`]), unless `CC_SAME_ALLOW_PACKAGED=1`.
 pub fn install(ctx: &Ctx, exe: &Path, name: &str) -> Result<PathBuf> {
-    if let Some(why) = crate::msix::install_blocker(&ctx.paths) {
+    install_with(ctx, exe, name, false)
+}
+
+/// [`install`]; `allow_packaged` installs even from inside a Store package that would redirect it
+/// (`cc-same install --allow-packaged`).
+pub fn install_with(ctx: &Ctx, exe: &Path, name: &str, allow_packaged: bool) -> Result<PathBuf> {
+    if let Some(why) = crate::msix::install_refusal(&ctx.paths, allow_packaged) {
         anyhow::bail!("not installing: {why}");
     }
     let bin = ctx.paths.bin_dir();
