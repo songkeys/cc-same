@@ -185,6 +185,9 @@ fn execute(ctx: &Ctx, a: &Action, stamp: &str) -> Result<bool> {
 
 /// Apply `plan`, then record bookkeeping in `state` and save it.
 pub fn apply_plan(ctx: &Ctx, mut plan: Plan, state: &mut State, reason: &str) -> Result<Outcome> {
+    // Before any write: a plan made without what `state.json` knows may add to the index Claude has
+    // open, and the state could not be saved afterwards anyway.
+    state.ensure_readable(&ctx.paths)?;
     let cfg = ctx.config();
     let mut out = Outcome { deferred: plan.deferred_total(), ..Outcome::default() };
     if !plan.actions.is_empty() {
@@ -276,6 +279,7 @@ pub fn run_sync(ctx: &Ctx, reason: &str) -> Result<(Plan, Outcome)> {
     let mut last = Plan::default();
     for _ in 0..3 {
         let mut state = State::load(&ctx.paths);
+        state.ensure_readable(&ctx.paths)?;
         let (plan, _, _) = build_plan(ctx, None, Some(&state));
         let had_actions = !plan.actions.is_empty();
         last = plan.clone();

@@ -124,6 +124,8 @@ pub fn restore(ctx: &Ctx, id: &str) -> Result<String> {
     let raw = fs::read(root.join("manifest.json")).with_context(|| format!("no such snapshot: {id}"))?;
     let manifest: Manifest = serde_json::from_slice(&raw)?;
     let _lock = Lock::acquire(ctx, Duration::from_secs(30))?;
+    // The collection bases are cleared at the end, which needs a state that can be saved.
+    State::load(&ctx.paths).ensure_readable(&ctx.paths)?;
     let pre = take(ctx, "pre-restore")?;
     let stamp = stamp();
     for part in &manifest.partitions {

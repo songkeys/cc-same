@@ -611,6 +611,44 @@ fn restore_refuses_while_claude_runs() {
     assert!(snapshot::restore(&e.ctx_with(true, None), &base).is_err());
 }
 
+/// A `state.json` that cannot be read is never saved over: that would forget which indexes were
+/// synced before (so the one Claude has open would count as new and be added to), the collection
+/// bases, and which snapshot is the baseline. Nothing is synced until it can be read again.
+#[test]
+fn an_unreadable_state_is_never_saved_over() {
+    let e = Env::new();
+    e.record(A, &uid(), 100_000, json!({}));
+    e.code(B);
+    e.sync();
+    let saved = fs::read(e.paths().state_file()).unwrap();
+    let x = uid();
+    e.record(A, &x, 200_000, json!({}));
+    fs::write(e.paths().state_file(), "{ not json").unwrap();
+    let state = State::load(&e.paths());
+    assert!(state.unreadable.is_some() && state.known.is_empty());
+
+    // Claude has B open.
+    let ctx = e.ctx_with(true, Some(vec![key(B)]));
+    let err = run_sync(&ctx, "test").unwrap_err();
+    assert!(format!("{err:#}").contains("state.json cannot be read"), "{err:#}");
+    let mut state = State::load(&e.paths());
+    assert!(apply_plan(&ctx, e.plan(&ctx), &mut state, "test").is_err());
+    assert!(state.save(&e.paths()).is_err());
+    let base = snapshot::list(&e.ctx())[0].id.clone();
+    assert!(snapshot::restore(&e.ctx(), &base).is_err());
+    assert_eq!(fs::read_to_string(e.paths().state_file()).unwrap(), "{ not json", "left as it was");
+    assert!(!e.exists(B, &format!("local_{x}.json")));
+    assert_eq!(snapshot::list(&e.ctx()).len(), 1, "no snapshot taken either");
+
+    // Readable again: B is known, so it waits until Claude lets go of it.
+    fs::write(e.paths().state_file(), saved).unwrap();
+    let out = e.sync_with(&ctx);
+    assert!(out.deferred > 0, "{out:?}");
+    assert!(!e.exists(B, &format!("local_{x}.json")));
+    e.sync();
+    assert!(e.exists(B, &format!("local_{x}.json")));
+}
+
 // ---------------------------------------------------------------------------- Cowork
 
 #[test]

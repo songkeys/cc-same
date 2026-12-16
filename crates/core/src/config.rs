@@ -126,6 +126,11 @@ pub struct State {
     pub pending_restart: Option<PendingRestart>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+    /// Why `state.json` could not be read, when it is there but could not be read or parsed. What
+    /// it holds is then unknown rather than empty, and it is never saved over (see
+    /// [`State::ensure_readable`]).
+    #[serde(skip)]
+    pub unreadable: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -140,10 +145,14 @@ pub struct PendingRestart {
 }
 
 impl State {
+    /// What was saved: a new state when there is none, and an empty one marked
+    /// [`unreadable`](State::unreadable) when it cannot be read or parsed.
     pub fn load(paths: &Paths) -> State {
+        let unreadable = |why: String| State { unreadable: Some(why), ..State::default() };
         let mut state: State = match fs::read(paths.state_file()) {
-            Ok(raw) => serde_json::from_slice(&raw).unwrap_or_default(),
-            Err(_) => State::default(),
+            Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|e| unreadable(format!("cannot parse it: {e}"))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => State::default(),
+            Err(e) => unreadable(e.to_string()),
         };
         // Up to 0.1.9, local Cowork sessions could be synced too.
         state.known.retain(|surface, _| Surface::parse(surface).is_some());
@@ -151,7 +160,24 @@ impl State {
         state
     }
 
+    /// An error when `state.json` could not be read. Saving over it would forget which indexes were
+    /// synced before (each would count as new, so sessions could be added to the one Claude has
+    /// open), what collection files held at the last sync (so the next merge has no base), and
+    /// which snapshot is the baseline (so it would be pruned like any other).
+    pub fn ensure_readable(&self, paths: &Paths) -> Result<()> {
+        match &self.unreadable {
+            Some(why) => anyhow::bail!(
+                "{} cannot be read ({why}), so nothing was changed; if it stays that way, move it aside \
+                 and try again (every index then counts as new)",
+                paths.state_file().display()
+            ),
+            None => Ok(()),
+        }
+    }
+
+    /// Write the state, unless it was loaded from a `state.json` that could not be read.
     pub fn save(&self, paths: &Paths) -> Result<()> {
+        self.ensure_readable(paths)?;
         fsx::create_private_dir_all(&paths.state_dir)?;
         let mut state = self.clone();
         state.version = 1;
@@ -163,5 +189,27 @@ impl State {
 
     pub fn known(&self, surface: Surface) -> Vec<String> {
         self.known.get(surface.as_str()).cloned().unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No `state.json` yet is a new state; one that cannot be parsed is unknown, and is not saved
+    /// over.
+    #[test]
+    fn an_unreadable_state_is_told_from_a_missing_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("state"));
+        let state = State::load(&paths);
+        assert_eq!(state.unreadable, None);
+        state.save(&paths).unwrap();
+        assert_eq!(State::load(&paths).unreadable, None);
+        fs::write(paths.state_file(), b"{\"known\": 5}").unwrap();
+        let state = State::load(&paths);
+        assert!(state.unreadable.as_deref().is_some_and(|why| why.starts_with("cannot parse it")), "{state:?}");
+        assert!(state.save(&paths).is_err());
+        assert_eq!(fs::read(paths.state_file()).unwrap(), b"{\"known\": 5}");
     }
 }
