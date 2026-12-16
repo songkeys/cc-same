@@ -212,4 +212,19 @@ mod tests {
         assert!(state.save(&paths).is_err());
         assert_eq!(fs::read(paths.state_file()).unwrap(), b"{\"known\": 5}");
     }
+
+    /// A `state.json` that is there but cannot be read at all (here a folder of that name) is
+    /// unknown too, and is not saved over.
+    #[test]
+    fn a_state_that_cannot_be_read_is_not_saved_over() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::new(tmp.path().join("data"), tmp.path().join("state"));
+        fs::create_dir_all(paths.state_file().join("kept")).unwrap();
+        let state = State::load(&paths);
+        assert!(state.unreadable.is_some() && state.known.is_empty(), "{state:?}");
+        assert!(!state.unreadable.as_deref().unwrap().starts_with("cannot parse it"));
+        let err = state.save(&paths).unwrap_err().to_string();
+        assert!(err.contains("state.json") && err.contains("nothing was changed"), "{err}");
+        assert!(paths.state_file().join("kept").is_dir());
+    }
 }
