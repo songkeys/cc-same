@@ -3,7 +3,7 @@
 //! | | Claude Desktop data | Desktop logs | cc-same state |
 //! |---|---|---|---|
 //! | macOS | `~/Library/Application Support/Claude` | `~/Library/Logs/Claude` | `~/Library/Application Support/cc-same` |
-//! | Windows | `%APPDATA%\Claude` (Store build: `%LOCALAPPDATA%\Claude-Data\<package>`, before Desktop 3 `%LOCALAPPDATA%\Packages\<package>\LocalCache\Roaming\Claude`) | `<data>\logs` | `%APPDATA%\cc-same` |
+//! | Windows | `%APPDATA%\Claude` (Store build: `%LOCALAPPDATA%\Claude-Data\<package>`, before Desktop 3 `%LOCALAPPDATA%\Packages\<package>\LocalCache\Roaming\Claude`) | `<data>\logs` (Store build: `%LOCALAPPDATA%\Claude\Logs`) | `%APPDATA%\cc-same` |
 //! | Linux | `~/.config/Claude` | `<data>/logs` | `~/.local/share/cc-same` |
 //!
 //! Every location can be overridden with an environment variable (`CC_SAME_USER_DATA`,
@@ -19,6 +19,9 @@ pub struct Paths {
     pub user_data: PathBuf,
     /// Claude Desktop's log directory (holds `main.log`).
     pub desktop_logs: PathBuf,
+    /// Other folders Desktop may write `main.log` to, read along with `desktop_logs`: the
+    /// newest log wins.
+    pub extra_desktop_logs: Vec<PathBuf>,
     /// Our state: config, snapshots, trash, lock.
     pub state_dir: PathBuf,
     /// Our log file (used by the background agent).
@@ -43,7 +46,11 @@ impl Paths {
             adopt_legacy_state(&dir);
             dir
         });
-        Paths::new(user_data, state_dir)
+        let mut paths = Paths::new(user_data, state_dir);
+        if env_path("CC_SAME_USER_DATA").is_none() && env_path("CC_SAME_DESKTOP_LOG_DIR").is_none() {
+            paths.extra_desktop_logs = extra_desktop_logs(&paths.desktop_logs);
+        }
+        paths
     }
 
     pub fn new(user_data: PathBuf, state_dir: PathBuf) -> Paths {
@@ -63,6 +70,7 @@ impl Paths {
         Paths {
             user_data,
             desktop_logs,
+            extra_desktop_logs: Vec::new(),
             state_dir,
             log_file,
             projects,
@@ -219,6 +227,22 @@ fn is_claude_package(family: &str) -> bool {
         && family
             .split_once('_')
             .is_some_and(|(name, _)| ["Claude", "AnthropicPBC.Claude"].iter().any(|n| name.eq_ignore_ascii_case(n)))
+}
+
+/// Log folders besides the usual one. A Store build of Desktop writes `main.log` to
+/// `%LOCALAPPDATA%\Claude\Logs`, while the `main.log` in `<data>\logs` can stand still for
+/// months; read alone, that one names an account and organization from a long-gone start.
+fn extra_desktop_logs(desktop_logs: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if cfg!(windows) {
+        if let Some(local) = dirs::data_local_dir() {
+            let dir = local.join("Claude").join("Logs");
+            if dir != desktop_logs {
+                out.push(dir);
+            }
+        }
+    }
+    out
 }
 
 fn default_desktop_logs(user_data: &Path) -> PathBuf {
