@@ -124,6 +124,10 @@ pub fn restore(ctx: &Ctx, id: &str) -> Result<String> {
     let raw = fs::read(root.join("manifest.json")).with_context(|| format!("no such snapshot: {id}"))?;
     let manifest: Manifest = serde_json::from_slice(&raw)?;
     let _lock = Lock::acquire(ctx, Duration::from_secs(30))?;
+    // The collection bases are cleared at the end, which needs a state that can be saved. Loaded
+    // once: the sync lock is held from here on.
+    let mut state = State::load(&ctx.paths);
+    state.ensure_readable(&ctx.paths)?;
     let pre = take(ctx, "pre-restore")?;
     let stamp = stamp();
     for part in &manifest.partitions {
@@ -147,7 +151,6 @@ pub fn restore(ctx: &Ctx, id: &str) -> Result<String> {
         fsx::ensure_real_dir(current.parent().unwrap(), &ctx.paths.user_data)?;
         fsx::copy_tree(&src, &current)?;
     }
-    let mut state = State::load(&ctx.paths);
     state.bases.clear(); // re-learn collection bases from the restored files
     state.save(&ctx.paths)?;
     Ok(pre)

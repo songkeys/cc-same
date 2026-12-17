@@ -776,6 +776,9 @@ fn status(ctx: &Ctx) -> Result<()> {
         println!("Agent: v{} (pid {}), last check {}", h.version, h.pid, report::ago(h.heartbeat_at));
     }
     let state = State::load(&ctx.paths);
+    if let Some(why) = &state.unreadable {
+        println!("{} cannot be read ({why}); nothing syncs until it can.", ctx.paths.state_file().display());
+    }
     match &state.last_sync {
         Some(ls) => println!(
             "Last sync: {} ({}): {} change(s), {} error(s), {} waiting for Claude",
