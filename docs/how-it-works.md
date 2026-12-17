@@ -133,7 +133,14 @@ flashes), and a systemd user service on Linux, with an XDG autostart fallback. T
 exception: it registers its own executable where it is, because the app's signature covers that
 file only inside `CC Same.app`, and macOS refuses to run a copy of it anywhere else (0.1.0 and
 0.1.1 made that copy; the app sets such an agent up again when it opens). For the same reason it
-won't set the agent up while it runs from a disk image. The agent:
+won't set the agent up while it runs from a disk image. On Windows it won't set the agent up from
+inside a Store package that redirects AppData, such as from a Claude Code session in the Store
+build of Claude Desktop (or a Windows program started from WSL there): Windows redirects the folder it would copy the
+agent to into the package, and at sign-in the `Run` value points at a file that is not there.
+From a process with package identity it asks that package (a probe folder, looked for in the
+package's private copy) and refuses only if the folder is redirected, or if that cannot be told.
+`cc-same install --allow-packaged`, or `CC_SAME_ALLOW_PACKAGED=1`, installs anyway.
+The agent:
 
 - polls a cheap fingerprint of the index folders and Desktop's `config.json` every 2 seconds;
 - waits up to 6 seconds for a burst of writes to settle, then syncs;
