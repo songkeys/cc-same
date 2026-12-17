@@ -170,7 +170,7 @@ pub fn quit(ctx: &Ctx, timeout: Duration, watch: &Watch) -> anyhow::Result<()> {
     if ctx.fake.running.is_some() {
         return Ok(());
     }
-    let mut log = QuitLog::start(&ctx.paths.desktop_logs.join("main.log"));
+    let mut log = QuitLog::start(&live_log(ctx));
     process::ask_to_quit();
     wait_for_quit(process::app_running, &mut log, (timeout, CONFIRM_TIMEOUT), watch)
 }
@@ -291,16 +291,19 @@ pub fn last_known_account(ctx: &Ctx) -> Option<String> {
 pub struct InitLine {
     pub acct: String,
     pub org: String,
-    /// `<log file name>@<byte offset>`: changes whenever Desktop loads a session list again.
+    /// `<log file path>@<byte offset>`: changes whenever Desktop loads a session list again.
+    /// The path, not only the file name, as two folders can each hold a `main.log`.
     pub marker: String,
     /// When Desktop wrote it (Unix seconds), when its timestamp can be read.
     pub at: Option<f64>,
 }
 
-pub fn last_init(ctx: &Ctx) -> Option<InitLine> {
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(&ctx.paths.desktop_logs)
-        .ok()?
-        .flatten()
+/// Desktop's `main*.log` files, newest first, from every folder it may write them to.
+fn log_files(ctx: &Ctx) -> Vec<(std::time::SystemTime, PathBuf)> {
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = std::iter::once(&ctx.paths.desktop_logs)
+        .chain(&ctx.paths.extra_desktop_logs)
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flat_map(|entries| entries.flatten())
         .filter(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
             n.starts_with("main") && n.ends_with(".log")
@@ -308,12 +311,26 @@ pub fn last_init(ctx: &Ctx) -> Option<InitLine> {
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     files.sort_by_key(|f| std::cmp::Reverse(f.0));
+    files
+}
+
+/// The `main.log` Desktop writes to now: the newest one in the folders `log_files` reads.
+fn live_log(ctx: &Ctx) -> PathBuf {
+    log_files(ctx)
+        .into_iter()
+        .map(|(_, path)| path)
+        .find(|path| path.file_name().is_some_and(|n| n == "main.log"))
+        .unwrap_or_else(|| ctx.paths.desktop_logs.join("main.log"))
+}
+
+pub fn last_init(ctx: &Ctx) -> Option<InitLine> {
+    let files = log_files(ctx);
     let mut scans = ctx.caches.log_scan.lock().unwrap();
     for (_, path) in files.into_iter().take(4) {
         let scan = scans.entry(path.clone()).or_default();
         if let Some((acct, org)) = scan_log(&path, scan) {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            return Some(InitLine { acct, org, marker: format!("{name}@{}", scan.found_at), at: scan.found_time });
+            let marker = format!("{}@{}", path.display(), scan.found_at);
+            return Some(InitLine { acct, org, marker, at: scan.found_time });
         }
     }
     None
@@ -338,17 +355,30 @@ fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
     out
 }
 
+/// How much of the start of a log tells it from another file: its first line or more.
+const IDENT_BYTES: u64 = 1024;
+
 /// Re-read only what was appended since the last call (with some overlap).
 fn scan_log(path: &Path, scan: &mut LogScan) -> Option<(String, String)> {
-    let len = fs::metadata(path).ok()?.len();
-    if len < scan.offset {
-        *scan = LogScan::default(); // rotated or truncated
+    use std::hash::{Hash as _, Hasher as _};
+    let mut f = fs::File::open(path).ok()?;
+    let meta = f.metadata().ok()?;
+    let len = meta.len();
+    // The cache is kept by file name, and when Desktop rotates its logs (`main.log` becomes
+    // `main1.log` at about 10 MB, and so on) each file takes over the name of an older one. The new
+    // file under a name can be longer than the old one, so the length alone does not tell.
+    let mut head = Vec::new();
+    (&mut f).take(IDENT_BYTES.min(len)).read_to_end(&mut head).ok()?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    head.hash(&mut hasher);
+    let ident = (meta.created().ok(), hasher.finish());
+    if scan.ident != Some(ident) || len < scan.offset {
+        *scan = LogScan { ident: Some(ident), ..LogScan::default() }; // another file, or truncated
     }
     if scan.offset == 0 {
         scan.offset = len.saturating_sub(TAIL_BYTES);
     }
     let start = scan.offset.saturating_sub(512);
-    let mut f = fs::File::open(path).ok()?;
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::new();
     f.take(len - start).read_to_end(&mut buf).ok()?;
@@ -356,9 +386,15 @@ fn scan_log(path: &Path, scan: &mut LogScan) -> Option<(String, String)> {
     for idx in find_all(&buf, needle) {
         let from = idx + needle.len();
         let tail = String::from_utf8_lossy(&buf[from..buf.len().min(from + 200)]);
+        let at = start + idx as u64;
+        // The overlap can hold the line found last time, and start inside its time stamp, which
+        // would then read as no time at all: only a line past it is news.
+        if scan.found.is_some() && at <= scan.found_at {
+            continue;
+        }
         if let (Some(acct), Some(org)) = (value_after(&tail, "accountId="), value_after(&tail, "orgId=")) {
             scan.found = Some((acct, org));
-            scan.found_at = start + idx as u64;
+            scan.found_at = at;
             let line = buf[..idx].iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
             scan.found_time = line_time(&buf[line..idx]);
         }
@@ -772,5 +808,124 @@ mod tests {
         let other =
             b"/Applications/GitHub Desktop.app/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt";
         assert!(!process::is_updater(other));
+    }
+
+    const ACCT: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+    const ORG_A: &str = "0a0a0a0a-0000-4000-8000-000000000001";
+    const ORG_B: &str = "0b0b0b0b-0000-4000-8000-000000000002";
+
+    /// An "Initialization succeeded" line about `ACCT` and `org`, as Desktop writes it.
+    fn init_line(org: &str) -> String {
+        format!("2026-08-18 17:26:17 [info] {INIT_MARKER} \u{2014} accountId={ACCT}, orgId={org}, existingSessions=0\n")
+    }
+
+    /// Log lines of no interest, `n` bytes or a little more.
+    fn noise(tag: &str, n: usize) -> String {
+        let line = format!("2026-08-18 17:26:18 [info] [process-memory] {tag} tree_rss_sum=2671MB\n");
+        line.repeat(n / line.len() + 1)
+    }
+
+    fn set_mtime(path: &Path, secs: u64) {
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(secs);
+        fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    /// A context reading Desktop's log from `logs`, and from `extra` besides.
+    fn log_ctx(tmp: &Path, logs: &Path, extra: &[PathBuf]) -> Ctx {
+        use crate::{Config, FakeDesktop, LogSink, Paths};
+        let mut paths = Paths::new(tmp.join("data"), tmp.join("state"));
+        paths.desktop_logs = logs.to_path_buf();
+        paths.extra_desktop_logs = extra.to_vec();
+        for dir in std::iter::once(logs).chain(extra.iter().map(PathBuf::as_path)) {
+            fs::create_dir_all(dir).unwrap();
+        }
+        Ctx::new(paths, Config::default(), FakeDesktop::default(), LogSink::Silent)
+    }
+
+    /// A Store build writes its log to `%LOCALAPPDATA%\Claude\Logs`, while an old `main.log` can
+    /// stand still in `<data>\logs` for months. The newest log names what Desktop has open.
+    #[test]
+    fn the_newest_log_folder_names_the_open_organization() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old_dir, new_dir) = (tmp.path().join("data").join("logs"), tmp.path().join("Local").join("Logs"));
+        let ctx = log_ctx(tmp.path(), &old_dir, std::slice::from_ref(&new_dir));
+        let old = old_dir.join("main.log");
+        fs::write(&old, init_line(ORG_A)).unwrap();
+        set_mtime(&old, 1_000);
+        assert_eq!(last_init_pair(&ctx), Some((ACCT.into(), ORG_A.into())), "only the old log so far");
+        fs::write(new_dir.join("main.log"), init_line(ORG_B)).unwrap();
+        assert_eq!(last_init_pair(&ctx), Some((ACCT.into(), ORG_B.into())));
+    }
+
+    /// Quitting is followed in the `main.log` Desktop writes to now, wherever that is, and the
+    /// line found in one folder's `main.log` is not mistaken for the same place in another's.
+    #[test]
+    fn quit_follows_the_newest_main_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (old_dir, new_dir) = (tmp.path().join("data").join("logs"), tmp.path().join("Local").join("Logs"));
+        let ctx = log_ctx(tmp.path(), &old_dir, std::slice::from_ref(&new_dir));
+        assert_eq!(live_log(&ctx), old_dir.join("main.log"), "no log yet: the usual place");
+        let (old, new) = (old_dir.join("main.log"), new_dir.join("main.log"));
+        fs::write(&old, init_line(ORG_A)).unwrap();
+        set_mtime(&old, 1_000);
+        let old_marker = last_init(&ctx).unwrap().marker;
+        // A rotated log is newer than the stale folder's, but is not the one written to now.
+        fs::write(new_dir.join("main1.log"), noise("rotated", 100)).unwrap();
+        set_mtime(&new_dir.join("main1.log"), 3_000);
+        fs::write(&new, init_line(ORG_A)).unwrap();
+        set_mtime(&new, 2_000);
+        assert_eq!(live_log(&ctx), new);
+        let new_marker = last_init(&ctx).unwrap().marker;
+        assert_ne!(old_marker, new_marker, "the same offset in another folder's main.log");
+    }
+
+    /// Desktop rotates `main.log` to `main1.log` (and so on) at about 10 MB. The file called
+    /// `main1.log` afterwards is another one, longer than what was read under that name before,
+    /// and is read from the start.
+    #[test]
+    fn a_rotated_log_is_read_afresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let logs = tmp.path().join("logs");
+        let ctx = log_ctx(tmp.path(), &logs, &[]);
+        let (main, main1, main2) = (logs.join("main.log"), logs.join("main1.log"), logs.join("main2.log"));
+        fs::write(&main1, init_line(ORG_A) + &noise("old", 2_000)).unwrap();
+        set_mtime(&main1, 1_000);
+        fs::write(&main, noise("new", 100)).unwrap();
+        set_mtime(&main, 2_000);
+        assert_eq!(last_init_pair(&ctx), Some((ACCT.into(), ORG_A.into())));
+
+        // Desktop loads organization B, writes on, and rotates its logs.
+        let text = fs::read_to_string(&main).unwrap() + &init_line(ORG_B) + &noise("more", 4_000);
+        fs::write(&main, text).unwrap();
+        fs::rename(&main1, &main2).unwrap();
+        fs::rename(&main, &main1).unwrap();
+        fs::write(&main, noise("fresh", 50)).unwrap();
+        set_mtime(&main2, 1_000);
+        set_mtime(&main1, 2_000);
+        set_mtime(&main, 3_000);
+        assert!(fs::metadata(&main1).unwrap().len() > fs::metadata(&main2).unwrap().len());
+        assert_eq!(last_init_pair(&ctx), Some((ACCT.into(), ORG_B.into())));
+    }
+
+    /// A re-read starts 512 bytes before where the last one ended, which can be inside the time
+    /// stamp of the line found last time. That line keeps its time.
+    #[test]
+    fn a_line_found_again_in_the_overlap_keeps_its_time() {
+        use std::io::Write as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("main.log");
+        let head = noise("head", 1_100);
+        let line = init_line(ORG_A);
+        // Pad so that the next read starts 5 bytes into the line's time stamp.
+        let pad = "x".repeat(512 + 5 - line.len() - 1) + "\n";
+        fs::write(&path, format!("{head}{line}{pad}")).unwrap();
+        let mut scan = LogScan::default();
+        assert_eq!(scan_log(&path, &mut scan), Some((ACCT.into(), ORG_A.into())));
+        let (at, time) = (scan.found_at, scan.found_time);
+        assert!(time.is_some());
+        assert_eq!(scan.offset - 512, head.len() as u64 + 5, "the overlap starts in the time stamp");
+        write!(fs::OpenOptions::new().append(true).open(&path).unwrap(), "{}", noise("later", 10)).unwrap();
+        assert_eq!(scan_log(&path, &mut scan), Some((ACCT.into(), ORG_A.into())));
+        assert_eq!((scan.found_at, scan.found_time), (at, time));
     }
 }
