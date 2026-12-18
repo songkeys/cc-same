@@ -21,6 +21,7 @@ clap = { version = "4.5", features = ["derive", "env"] }
 dirs = "6"
 libc = "0.2"
 reflink-copy = "0.1"
+rusty-leveldb = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
@@ -29,6 +30,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_IO",
+    "Win32_System_RemoteDesktop",
     "Win32_System_Threading",
 ] }
 

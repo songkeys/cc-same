@@ -23,6 +23,7 @@ pub mod apply;
 pub mod config;
 pub mod desktop;
 pub mod fsx;
+pub mod groups;
 pub mod logins;
 pub mod merge;
 pub mod model;
@@ -38,6 +39,7 @@ pub mod usage;
 pub mod watch;
 
 mod ctx;
+mod dblock;
 
 pub use config::{Config, State};
 pub use ctx::{Ctx, FakeDesktop, LogSink, Logger};
