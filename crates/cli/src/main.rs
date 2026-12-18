@@ -3,6 +3,7 @@
 use anyhow::{bail, Result};
 use cc_same_core::accounts::{self, NotFound, Roster, Slot, Strategy};
 use cc_same_core::desktop::{self, Quitting};
+use cc_same_core::groups;
 use cc_same_core::logins;
 use cc_same_core::report::{self, Overview, Warning};
 use cc_same_core::retention::{self, Kept, Limit};
@@ -140,6 +141,20 @@ enum Cmd {
     Enable { account: String },
     /// Give an account another number (the account that has it takes the old one)
     Move { account: String, number: u32 },
+    /// Merge the sidebar groups of all accounts (Claude must be closed)
+    Groups {
+        /// Show what would change without touching anything
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+        /// List the copies of Claude's Local Storage kept from before a change
+        #[arg(long, conflicts_with_all = ["restore", "dry_run"])]
+        backups: bool,
+        /// Put one of those copies back (Claude must be closed; `--backups` lists them)
+        #[arg(long, value_name = "NAME", conflicts_with = "dry_run")]
+        restore: Option<String>,
+    },
     /// Show or change settings
     Config {
         /// Keep an account (or `<account>/<org>`) separate
@@ -154,6 +169,9 @@ enum Cmd {
         /// Desktop notifications from the background agent
         #[arg(long)]
         notify: Option<OnOff>,
+        /// Keep the sidebar groups of all accounts the same (only while Claude is closed)
+        #[arg(long)]
+        groups: Option<OnOff>,
     },
 }
 
@@ -254,7 +272,10 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Disable { account } => sit_out(&ctx, &account, true),
         Cmd::Enable { account } => sit_out(&ctx, &account, false),
         Cmd::Move { account, number } => move_account(&ctx, &account, number),
-        Cmd::Config { exclude, include, auto_join, notify } => {
+        Cmd::Groups { backups: true, json, .. } => groups_backups(&ctx, json),
+        Cmd::Groups { restore: Some(name), .. } => groups_restore(&ctx, &name),
+        Cmd::Groups { dry_run, json, .. } => groups_cmd(&ctx, dry_run, json),
+        Cmd::Config { exclude, include, auto_join, notify, groups } => {
             let mut cfg = ctx.config();
             let before = cfg.clone();
             for id in exclude {
@@ -268,6 +289,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             if let Some(v) = notify {
                 cfg.notify = matches!(v, OnOff::On);
+            }
+            if let Some(v) = groups {
+                cfg.sync_groups = matches!(v, OnOff::On);
             }
             if cfg != before {
                 cfg.save(&ctx.paths)?;
@@ -472,9 +496,79 @@ fn sync(ctx: &Ctx, yes: bool) -> Result<()> {
     if !out.seeded_while_loaded.is_empty() {
         println!("Quit and reopen Claude to see the sessions copied into the account it has open.");
     }
+    if ctx.config().sync_groups {
+        groups_cmd(ctx, false, false)?;
+    }
     if !out.errors.is_empty() {
         bail!("{} change(s) failed; see above", out.errors.len());
     }
+    Ok(())
+}
+
+/// `groups`: one set of sidebar groups for every account.
+fn groups_cmd(ctx: &Ctx, dry_run: bool, json: bool) -> Result<()> {
+    let report = groups::sync(ctx, dry_run)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    for w in &report.warnings {
+        println!("warning: {w}");
+    }
+    println!("{}", report.summary());
+    if let Some(dir) = &report.backup_dir {
+        println!("Backup of Claude's Local Storage before the change: {}", dir.display());
+    }
+    if report.status == groups::Status::Updated {
+        println!(
+            "Start Claude on the account you usually use: it pushes the merged groups to claude.ai, and the other accounts pick them up when you switch to them."
+        );
+    }
+    if !ctx.config().sync_groups {
+        println!("Background sync leaves groups alone until you turn it on: `cc-same config --groups on`.");
+    }
+    Ok(())
+}
+
+/// `groups --backups`: the copies of Claude's Local Storage kept from before a change.
+fn groups_backups(ctx: &Ctx, json: bool) -> Result<()> {
+    let backups = groups::list_backups(ctx);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&backups)?);
+        return Ok(());
+    }
+    if backups.is_empty() {
+        println!("No copies of Claude's Local Storage are kept yet; one is made each time `groups` changes it.");
+        return Ok(());
+    }
+    for b in &backups {
+        let why = match b.kind {
+            groups::BackupKind::BeforeAWrite => "before a change",
+            groups::BackupKind::AfterAFailure => "before a change that failed and could not be undone",
+            groups::BackupKind::Interrupted => "left by a run that was cut short",
+            groups::BackupKind::BeforeARestore => "what was there before a copy was put back",
+        };
+        println!("{}  ({} files, {} KB; {why})", b.name, b.files, b.bytes.div_ceil(1024));
+    }
+    println!("\nTo put one back, close Claude and run `cc-same groups --restore <name>`.");
+    Ok(())
+}
+
+/// `groups --restore NAME`: put a kept copy of Local Storage back.
+fn groups_restore(ctx: &Ctx, name: &str) -> Result<()> {
+    let done = groups::restore_backup(ctx, name)?;
+    println!("Put back {name}.");
+    println!("What Local Storage held just before is kept at {}.", done.before.display());
+    if let Some(base) = &done.base_set_aside {
+        println!(
+            "The record of the last merge was set aside ({}), so the next `groups` only adds groups and deletes none.",
+            base.display()
+        );
+    }
+    println!(
+        "Only Local Storage was put back. Claude's config file keeps what the last merge wrote to it (a copy from before is in the groups folder as config-backup-*.json); the next `groups` run mirrors it again."
+    );
+    println!("Start Claude to check your groups. `groups --backups` lists every copy.");
     Ok(())
 }
 
