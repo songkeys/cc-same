@@ -300,11 +300,85 @@ in the list. Other samples are attributed by organization: one used by a single 
 it (from what was noted, else from the session folders). An organization several accounts share,
 such as a team, is left out rather than guessed.
 
+## Sidebar groups
+
+*Opt-in (`cc-same config --groups on`). A Rust port of the group merge in
+[claude-desktop-session-sync](https://github.com/RasmusKD/claude-desktop-session-sync) (MIT,
+RasmusKD; its license is in `LICENSES/`); the code is `crates/core/src/groups.rs`. The lock and the
+restore were hardened in review by mosleyit.*
+
+Custom sidebar groups (a name, the chats in it, their order) are stored per account and
+organization in Claude's **Local Storage**, a LevelDB under `Local Storage/leveldb` in Claude's
+data folder, in two keys of the `https://claude.ai` origin: `dframe-store` (what the sidebar
+loads) and `LSS-persisted.dframe-group-scopes` (a pruned copy). Chromium stores strings as a
+format byte plus Latin-1 or UTF-16LE, and keeps a `META:` record with the origin's size and
+modification time, which has to be kept right when a value changes. Claude also mirrors the value
+into `claude_desktop_config.json`.
+
+A run, only when Claude is closed:
+
+1. Copy the database twice: one pristine backup, and one to read from. (Opening a LevelDB changes
+   its files, so nothing is opened in place until a write is certain.)
+2. Read each included account's entry and merge them **three ways** against the result of the last
+   run (`groups/groups-base.json` in the state folder). A group no base knew is an addition; a
+   rename or reorder in any one account wins over the base; a chat follows the account that moved
+   it.
+3. A group counts as **deleted** only when an account lacks it *after that account was last seen
+   in step with its server copy* — otherwise an account that simply had not received the group yet
+   would delete it everywhere. A deleted id is remembered and never returns, even if an account
+   that missed the deletion hands it back later. With no base, nothing is deleted.
+4. The server copy is the truth for each account: at start Claude replaces the local list with it,
+   unless a **pending marker** (`ccd-sync-pending:ccd/dframe-store`) names the account it starts
+   on, in which case it pushes the local list instead. So the merge sets that marker for the
+   account Claude will start on; the other accounts pick the merged groups up when you switch to
+   them. Start Claude on your usual account after a merge.
+5. Write both keys and the `META` record in one batch, reopen the database and check the values
+   read back; if anything is wrong, put the backup back. Keep the last five backups.
+   - The backup is made first and verified (the same files at the same sizes, and a `CURRENT` that
+     names a manifest that is there). Then the run takes the database's lock and keeps it until it
+     is done, the restore included: the kind of lock Chromium takes (`LockFileEx` on Windows; on
+     Linux and macOS an `fcntl` write lock, plus a `flock` against another run of this program). A
+     Claude that is running holds it, so the run stops without opening the database: it was not
+     touched, so nothing is put back and the copy is thrown away (it would only push real backups
+     out of the five). Claude is asked about once more after the lock is taken (a `claude.exe`
+     that cannot be inspected counts as running, with its own message: your session, another
+     user's, or unknown).
+   - An `fcntl` lock is lost as soon as the process closes any handle to the file, and the LevelDB
+     crate opens and closes `LOCK` itself, so the database is opened with an environment that is
+     the crate's own except that it leaves locking to the hold (`dblock.rs`). Opening uses no info
+     log, so Claude's `LOG` is never renamed or truncated.
+   - Because the lock is held throughout, a failed open, write or read-back is always undone from
+     the backup. The restore is two steps so that it is finished or not started: the backup's
+     files are copied in beside the database and a note naming them is written; the files are
+     then renamed into place with `CURRENT` (which names the manifest) last, logs the backup lacks
+     are removed before that rename, and the note is deleted. A note left by a crash is finished by
+     the next run before it reads the database. A backup without `CURRENT` is refused, and a note
+     is only believed if it names plain file names in the database folder.
+   - If even that restore fails, the copy from before the run is kept as
+     `groups/leveldb-unrestored-<time>` (the last ten; the rotation of ordinary backups never
+     removes them) and the error names it. A run that was cut short leaves its copies behind: the
+     next run (not a dry run) removes the read copy and keeps the backup as
+     `leveldb-backup-<time>-interrupted`. `groups --backups` lists every kept copy and
+     `groups --restore NAME` puts one back (Claude closed): it keeps what is there, takes the same
+     locks, and sets the record of the last merge aside, as an older database would make the next
+     merge see deletions that never happened.
+6. Splice the merged value into the config file's mirror key as raw text (a walk from the document
+   root, so a look-alike key elsewhere is never touched; every other byte, including a byte order
+   mark, stays), after copying the file.
+
+What it does not do: it never runs while Claude does (on Windows, Claude keeps running in the tray
+when its window is closed, so quit it from the tray first), and it has been tested against
+databases built to the same layout, not against a real Claude profile. If a future Claude changes
+the layout, the run finds no group keys, or JSON it cannot read, and changes nothing.
+
 ## What cannot be synced from the outside
 
-- **Sidebar groups and order.** Desktop keeps them per account and organization in its web
-  storage (`dframe-store`) and syncs them with the server as the user setting `ccd/dframe-store`.
-  At every start and account switch the server's copy replaces the local one.
+- **Sidebar groups and order, while Claude runs.** Desktop keeps them per account and organization
+  in its web storage (`dframe-store`) and syncs them with the server as the user setting
+  `ccd/dframe-store`. At every start and account switch the server's copy replaces the local one,
+  and the storage is a database Claude holds open. They can only be merged while Claude is closed
+  (see [Sidebar groups](#sidebar-groups)), and reach an account's server copy only once Claude has
+  started on it.
 - **Pins.** They are star-synced with each account's server settings, so they stay per account.
 - **claude.ai chats, projects, memory, cloud Code and Cowork sessions, connectors, routines.**
   These live in each account on Anthropic's servers.

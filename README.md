@@ -89,13 +89,15 @@ cc-same uninstall      stop background syncing (every account keeps its full cop
 cc-same status         background sync and the last sync
 cc-same snapshots      list snapshots
 cc-same restore <id>   put every session list back as it was (quit Claude first)
+cc-same groups         merge the sidebar groups of all accounts, with Claude closed (--dry-run, --json,
+                       --backups, --restore <name>)
 cc-same retention      how long Claude Code keeps transcripts (--keep, --undo)
 cc-same accounts       your accounts, numbered, with their plan usage (--json)
 cc-same switch [<who>] switch Claude to an account, or the next one (--strategy best) (macOS)
 cc-same add            restart Claude signed out, to add an account (the current one is kept)
 cc-same remove <who>   take an account off the list, forgetting the sign-in kept for it
 cc-same alias <who> <name>, disable <who>, enable <who>, move <who> <number>
-cc-same config         --exclude <account-id>, --auto-join off, …
+cc-same config         --exclude <account-id>, --auto-join off, --groups on, …
 ```
 
 ## What stays in sync
@@ -107,9 +109,13 @@ cc-same config         --exclude <account-id>, --auto-join off, …
 | Code scheduled tasks and task suggestions | ✅ |
 | Transcripts, `CLAUDE.md`, skills, `settings.json`, local MCP servers | Already shared by Claude |
 | Connectors, Remote Control links, published artifacts, pins | Kept per account |
-| Sidebar groups and order | ✗ Synced with each account's server settings, replaced at every sign-in |
+| Sidebar groups and order | Opt-in (`cc-same config --groups on`), merged only while Claude is closed; an account gets them once Claude has started on it |
 | claude.ai chats, projects, memory, cloud sessions | ✗ Stored in each account in the cloud |
 | Cowork tasks | ✗ On Pro and Max plans, new ones run in the cloud too |
+
+The sidebar-group merge is a Rust port of the one in
+[claude-desktop-session-sync](https://github.com/RasmusKD/claude-desktop-session-sync) (MIT, by
+RasmusKD); see [how it works](docs/how-it-works.md#sidebar-groups).
 
 ## How it works
 
@@ -133,6 +139,10 @@ folder. CC Same can undo that setup for you (`cc-same fix-symlinks`).
   appeared or changed since planning.
 - Fields that belong to one account (its connectors, Remote Control mirrors, published
   artifacts, pins) never travel to another.
+- Sidebar groups touch Claude's Local Storage, so they wait until Claude is closed, copy the
+  database first, hold its lock for the whole run, check what they wrote reads back, and put the
+  copy back if it does not (a database someone else holds is never opened or put back).
+  `cc-same groups --backups` lists the copies kept, `groups --restore NAME` puts one back.
 - Syncing needs no network access: everything happens on your machine. The app only goes online
   to ask GitHub for a new version once a day and to download it; Settings › Updates turns that off.
 
