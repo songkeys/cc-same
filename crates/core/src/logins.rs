@@ -245,16 +245,31 @@ struct Journal {
 }
 
 impl Journal {
+    /// Write the journal where a crash, or a power cut, cannot lose it: whatever is done after
+    /// this returns, the journal on disk already knows of it.
     fn save(&self) -> Result<()> {
         let body = serde_json::to_vec_pretty(self)?;
         fsx::atomic_write(&self.path, &body, None, false)?;
+        if let Some(dir) = self.path.parent() {
+            fsx::sync_dir(dir)?;
+        }
         Ok(())
     }
 
+    /// Move `from` to `to`, writing the move to the journal first: a crash at any point leaves a
+    /// journal that knows of every move that may have happened. A move written down that never
+    /// happened is harmless, since [`Journal::undo`] passes over a move whose destination is not
+    /// there. A move that fails stays written down too, in case it got partway (a copy across
+    /// disks).
     fn moved(&mut self, from: PathBuf, to: PathBuf) -> Result<()> {
+        self.moves.push((from.clone(), to.clone()));
+        self.save()?;
+        #[cfg(test)]
+        crash::point(crash::Point::BeforeMove);
         fsx::move_path(&from, &to).with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
-        self.moves.push((from, to));
-        self.save()
+        #[cfg(test)]
+        crash::point(crash::Point::AfterMove);
+        Ok(())
     }
 
     /// Put every move back, newest first, and Desktop's `config.json` as it was.
@@ -406,14 +421,26 @@ fn swap(paths: &Paths, from: Option<&str>, to: Option<&str>, email: Option<Strin
             }
         }
         fsx::atomic_write(&config_path, &desktop_json(&config)?, None, false)?;
+        // Every move and Claude's new config.json reach the disk before the journal says they
+        // are done: otherwise a power cut could keep the word and lose the moves, and finishing
+        // would then tidy away pieces that never arrived.
+        fsx::sync_dir(&paths.user_data)?;
+        fsx::sync_dir(&stage)?;
+        if let Some(account) = to {
+            fsx::sync_dir(&saved_dir(paths, account))?;
+        }
         Ok(())
     })();
     if let Err(e) = result {
         journal.undo(paths).context("undoing the switch")?;
         return Err(e);
     }
+    #[cfg(test)]
+    crash::point(crash::Point::BeforeCommit);
     journal.committed = true;
     journal.save()?;
+    #[cfg(test)]
+    crash::point(crash::Point::AfterCommit);
     journal.finish(paths, email)
 }
 
@@ -458,6 +485,49 @@ pub fn recover(paths: &Paths) -> Result<()> {
         journal.finish(paths, email)
     } else {
         journal.undo(paths)
+    }
+}
+
+/// Test-only crash injection: stop a switch dead at a chosen point, the way a crash or a power cut
+/// would, so the tests can check what [`recover`] makes of what is left.
+#[cfg(test)]
+mod crash {
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Point {
+        /// The move is in the journal, and has not happened yet.
+        BeforeMove,
+        /// The move has happened.
+        AfterMove,
+        /// Everything is in place, Claude's `config.json` included; the journal does not say so yet.
+        BeforeCommit,
+        /// The journal says everything is in place; the outgoing sign-in is not filed yet.
+        AfterCommit,
+    }
+
+    thread_local! {
+        /// Where to stop, and how many moves to let through first.
+        static PLAN: Cell<Option<(Point, usize)>> = const { Cell::new(None) };
+    }
+
+    pub fn arm(point: Point, after: usize) {
+        PLAN.with(|p| p.set(Some((point, after))));
+    }
+
+    pub fn disarm() {
+        PLAN.with(|p| p.set(None));
+    }
+
+    pub fn point(here: Point) {
+        PLAN.with(|p| match p.get() {
+            Some((point, 0)) if point == here => {
+                p.set(None);
+                panic!("simulated crash {here:?}");
+            }
+            Some((point, n)) if point == here => p.set(Some((point, n - 1))),
+            _ => {}
+        });
     }
 }
 
@@ -671,6 +741,144 @@ mod tests {
         let keys = fsx::read_json(&ada.join(KEYS_FILE), 1 << 20).unwrap();
         assert_eq!(keys["oauth:tokenCacheV2"], format!("tokens of {ADA}"));
         assert!(!root.join(JOURNAL).exists());
+    }
+
+    /// Files by relative path, with their contents.
+    type Tree = std::collections::BTreeMap<PathBuf, String>;
+
+    /// Every file under `dir`, by relative path, with its contents.
+    fn tree(dir: &Path) -> Tree {
+        fn walk(base: &Path, dir: &Path, out: &mut Tree) {
+            for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    walk(base, &path, out);
+                } else {
+                    let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
+                    out.insert(path.strip_prefix(base).unwrap().to_path_buf(), text);
+                }
+            }
+        }
+        let mut out = Default::default();
+        walk(dir, dir, &mut out);
+        out
+    }
+
+    /// Stop a switch from Grace to Ada at every point in turn, then recover: each time, Claude's
+    /// folder and Ada's saved sign-in are exactly as they were, and nothing is left over.
+    fn crash_everywhere(point: crash::Point) {
+        let mut crashed = 0;
+        for n in 0.. {
+            let mac = Mac::new(ADA);
+            switch(&mac.ctx, Target::SignedOut, &desktop::Watch::default()).unwrap();
+            mac.sign_in(GRACE);
+            let ada = saved_dir(&mac.ctx.paths, ADA);
+            let (live, saved) = (tree(&mac.data()), tree(&ada));
+
+            crash::arm(point, n);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                switch(&mac.ctx, Target::Account(ADA), &desktop::Watch::default())
+            }));
+            crash::disarm();
+            if result.is_ok() {
+                // Every point has been tried: this run went all the way.
+                break;
+            }
+            crashed += 1;
+            recover(&mac.ctx.paths).unwrap();
+            assert_eq!(tree(&mac.data()), live, "Claude's folder after a crash {point:?} move {n}");
+            assert_eq!(tree(&ada), saved, "Ada's saved sign-in after a crash {point:?} move {n}");
+            let left: Vec<_> = fs::read_dir(root(&mac.ctx.paths))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n != ADA)
+                .collect();
+            assert!(left.is_empty(), "left over after a crash {point:?} move {n}: {left:?}");
+        }
+        // Six pieces leave, six come back.
+        assert_eq!(crashed, 2 * ITEMS.len());
+    }
+
+    #[test]
+    fn a_crash_right_after_a_move_is_undone_whole() {
+        crash_everywhere(crash::Point::AfterMove);
+    }
+
+    #[test]
+    fn a_crash_right_before_a_move_is_undone_whole() {
+        crash_everywhere(crash::Point::BeforeMove);
+    }
+
+    /// Grace signed in, Ada's sign-in saved; a switch to Ada stopped at `point`, then recovered.
+    /// Returns the Mac, and Claude's folder and Ada's saved sign-in as they were before.
+    fn crash_at(point: crash::Point) -> (Mac, Tree, Tree) {
+        let mac = Mac::new(ADA);
+        switch(&mac.ctx, Target::SignedOut, &desktop::Watch::default()).unwrap();
+        mac.sign_in(GRACE);
+        let before = (tree(&mac.data()), tree(&saved_dir(&mac.ctx.paths, ADA)));
+        crash::arm(point, 0);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            switch(&mac.ctx, Target::Account(ADA), &desktop::Watch::default())
+        }));
+        crash::disarm();
+        assert!(result.is_err(), "the switch was meant to stop {point:?}");
+        recover(&mac.ctx.paths).unwrap();
+        assert!(!root(&mac.ctx.paths).join(JOURNAL).exists());
+        (mac, before.0, before.1)
+    }
+
+    #[test]
+    fn a_crash_before_the_commit_is_undone_config_and_all() {
+        let (mac, live, saved) = crash_at(crash::Point::BeforeCommit);
+        // Claude's config.json had Ada's keys by then; it is back to Grace's.
+        assert_eq!(tree(&mac.data()), live);
+        assert_eq!(tree(&saved_dir(&mac.ctx.paths, ADA)), saved);
+        assert_eq!(list(&mac.ctx).signed_in.as_deref(), Some(GRACE));
+    }
+
+    #[test]
+    fn a_crash_after_the_commit_is_finished() {
+        let (mac, _, _) = crash_at(crash::Point::AfterCommit);
+        // The switch went through: Ada is signed in, Grace's sign-in is filed under her account.
+        assert_eq!(mac.owner(), format!("cookies of {ADA}"));
+        assert_eq!(mac.config()["lastKnownAccountUuid"], ADA);
+        let logins = list(&mac.ctx);
+        assert_eq!(logins.signed_in.as_deref(), Some(ADA));
+        assert_eq!(logins.saved.iter().map(|s| s.account.as_str()).collect::<Vec<_>>(), [GRACE]);
+        let grace = saved_dir(&mac.ctx.paths, GRACE);
+        assert_eq!(fs::read_to_string(grace.join("Cookies")).unwrap(), format!("cookies of {GRACE}"));
+        assert_eq!(
+            fs::read_to_string(grace.join("Local Storage/leveldb/000003.log")).unwrap(),
+            format!("storage of {GRACE}")
+        );
+        assert!(!saved_dir(&mac.ctx.paths, ADA).exists());
+        assert!(!root(&mac.ctx.paths).join(format!(".{GRACE}.incoming")).exists());
+    }
+
+    #[test]
+    fn a_move_written_down_but_never_made_deletes_nothing() {
+        // The switch to Ada stops just before her cookies come in; then Claude runs before CC
+        // Same does, and makes a new sign-in where hers were to go.
+        let mac = Mac::new(ADA);
+        switch(&mac.ctx, Target::SignedOut, &desktop::Watch::default()).unwrap();
+        mac.sign_in(GRACE);
+        crash::arm(crash::Point::BeforeMove, ITEMS.len());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            switch(&mac.ctx, Target::Account(ADA), &desktop::Watch::default())
+        }));
+        crash::disarm();
+        assert!(result.is_err());
+        fs::write(mac.data().join("Cookies"), "a new session").unwrap();
+        recover(&mac.ctx.paths).unwrap();
+        // Claude's new session stays, Ada's cookies stay saved, and Grace's are kept under her.
+        assert_eq!(mac.owner(), "a new session");
+        let ada = saved_dir(&mac.ctx.paths, ADA);
+        assert_eq!(fs::read_to_string(ada.join("Cookies")).unwrap(), format!("cookies of {ADA}"));
+        let grace = saved_dir(&mac.ctx.paths, GRACE);
+        assert_eq!(fs::read_to_string(grace.join("Cookies")).unwrap(), format!("cookies of {GRACE}"));
+        assert!(mac.data().join("Local Storage/leveldb/000003.log").is_file());
+        assert!(!root(&mac.ctx.paths).join(JOURNAL).exists());
     }
 
     #[test]
