@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "cc-same-app"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "anyhow",
  "auto-launch",
@@ -898,7 +898,7 @@ dependencies = [
 
 [[package]]
 name = "cc-same-core"
-version = "0.1.15"
+version = "0.1.16"
 dependencies = [
  "anyhow",
  "chrono",
