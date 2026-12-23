@@ -14,6 +14,8 @@ use std::time::Instant;
 pub struct FakeDesktop {
     pub running: Option<bool>,
     pub active: Option<Vec<String>>,
+    /// When it started, in Unix seconds.
+    pub since: Option<f64>,
 }
 
 impl FakeDesktop {
@@ -26,7 +28,7 @@ impl FakeDesktop {
         let active = std::env::var("CC_SAME_FAKE_ACTIVE")
             .ok()
             .map(|v| v.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect());
-        FakeDesktop { running, active }
+        FakeDesktop { running, active, since: None }
     }
 }
 
@@ -92,7 +94,9 @@ pub(crate) struct LogScan {
 #[derive(Default)]
 pub(crate) struct Caches {
     pub records: Mutex<RecordCache>,
-    pub recent_accounts: Mutex<HashMap<String, Instant>>,
+    /// What Desktop had open lately and when that was last seen, in Unix seconds: an account in one
+    /// organization, or in any.
+    pub recently_open: Mutex<HashMap<(String, Option<String>), f64>>,
     pub transcripts: Mutex<TranscriptCache>,
     pub log_scan: Mutex<HashMap<PathBuf, LogScan>>,
 }

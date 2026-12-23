@@ -606,7 +606,7 @@ mod tests {
             paths.projects = vec![tmp.path().join(".claude/projects")];
             paths.desktop_logs = vec![tmp.path().join("Logs")];
             fs::create_dir_all(&paths.user_data).unwrap();
-            let fake = FakeDesktop { running: Some(false), active: None };
+            let fake = FakeDesktop { running: Some(false), ..Default::default() };
             let ctx = Arc::new(Ctx::new(paths, Config::default(), fake, LogSink::Silent));
             let mac = Mac { _tmp: tmp, ctx };
             mac.sign_in(account);

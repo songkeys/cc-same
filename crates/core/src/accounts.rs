@@ -445,7 +445,7 @@ mod tests {
             paths.desktop_logs = vec![tmp.path().join("Logs")];
             fs::create_dir_all(&paths.user_data).unwrap();
             fs::create_dir_all(&paths.desktop_logs[0]).unwrap();
-            let fake = FakeDesktop { running: Some(false), active: None };
+            let fake = FakeDesktop { running: Some(false), ..Default::default() };
             Mac { _tmp: tmp, ctx: Arc::new(Ctx::new(paths, Config::default(), fake, LogSink::Silent)) }
         }
 

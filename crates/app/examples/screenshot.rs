@@ -439,7 +439,7 @@ mod mac {
             let ctx = Arc::new(Ctx::new(
                 paths,
                 Config::default(),
-                FakeDesktop { running: Some(true), active: Some(vec![key(ADA)]) },
+                FakeDesktop { running: Some(true), active: Some(vec![key(ADA)]), ..Default::default() },
                 LogSink::Silent,
             ));
             Ok(Sample { _tmp: tmp, root, ctx })
@@ -479,7 +479,7 @@ mod mac {
             let quiet = Ctx::new(
                 self.ctx.paths.clone(),
                 self.ctx.config(),
-                FakeDesktop { running: Some(false), active: None },
+                FakeDesktop { running: Some(false), ..Default::default() },
                 LogSink::Silent,
             );
             apply::run_sync(&quiet, "manual").unwrap();

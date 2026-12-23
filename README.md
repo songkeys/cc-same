@@ -113,10 +113,10 @@ cc-same config         --exclude <account-id>, --auto-join off, …
 
 ## How it works
 
-Claude Desktop writes only the index of the account it has open, and reads it only when that
-account loads. CC Same never touches an index Claude has loaded. It mirrors that index to the
-others, and catches up the one you left after you switch accounts or quit. For each session the
-newest copy wins; deletions travel as Claude's own `deleted_<id>` markers.
+Claude Desktop writes only the index of the account and organization it has open, and reads it
+only when they load. CC Same never touches an index Claude has loaded. It mirrors that index to
+the others, and catches up the one you left after you switch or quit. For each session the newest
+copy wins; deletions travel as Claude's own `deleted_<id>` markers.
 
 Every index stays a real folder. The popular "merge the folders and symlink them" trick is
 unsafe with current Claude Desktop, which silently stops saving sessions through a symlinked

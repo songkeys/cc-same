@@ -5,7 +5,9 @@
 //! * `main.log`: `[LocalSessionManager] Initialization succeeded — accountId=…, orgId=…`
 //! * `config.json`: `lastKnownAccountUuid`
 //!
-//! When Desktop runs but neither signal is readable, every index counts as loaded.
+//! When Desktop runs but neither signal is readable, every index counts as loaded. The log names the
+//! organization that is open, so with a line from this run of Desktop the other organizations of the
+//! same account are free to be written. Without one, all of them count as loaded.
 //!
 //! What we tell people is open is narrower: the account Desktop signed in to last, with the
 //! organization from the log only when the newest line is about that account.
@@ -28,7 +30,7 @@ const INIT_MARKER: &str = "[LocalSessionManager] Initialization succeeded";
 const TAIL_BYTES: u64 = 12 * 1024 * 1024;
 
 pub fn detect(ctx: &Ctx) -> AppState {
-    let running = is_running(ctx);
+    let (running, since) = running(ctx);
     let mut accounts = BTreeSet::new();
     let mut pairs = BTreeSet::new();
     let mut sources = Vec::new();
@@ -66,28 +68,47 @@ pub fn detect(ctx: &Ctx) -> AppState {
                 Some(_) => {}
                 None => open = Some((init.acct.clone(), Some(init.org.clone()))),
             }
-            accounts.insert(init.acct.clone());
-            pairs.insert((init.acct, init.org));
-            sources.push("Desktop log");
+            // The log cuts its times to the second.
+            match since.zip(init.at).map(|(since, at)| at >= since.floor()) {
+                // This run of Desktop has that organization open, and no other of the account's.
+                Some(true) => {
+                    accounts.remove(&init.acct);
+                    pairs.insert((init.acct, init.org));
+                }
+                // An earlier run had, which says nothing about this one.
+                Some(false) => {}
+                None => {
+                    accounts.insert(init.acct.clone());
+                    pairs.insert((init.acct, init.org));
+                }
+            }
+            if !pairs.is_empty() {
+                sources.push("Desktop log");
+            }
         }
     }
     let (open_account, open_org) = match open.filter(|_| running) {
         Some((acct, org)) => (Some(acct), org),
         None => (None, None),
     };
-    // Keep a just-left account read-only for a moment: Desktop flushes it after switching.
-    let grace = Duration::from_secs_f64(ctx.config().switch_grace_seconds.max(0.0));
-    let mut recent = ctx.caches.recent_accounts.lock().unwrap();
+    // Keep what Desktop just left read-only for a moment: it flushes it after switching. What an
+    // earlier run of it had open is written by nobody any more.
+    let (now, grace) = (fsx::now_secs(), ctx.config().switch_grace_seconds);
+    let mut recent = ctx.caches.recently_open.lock().unwrap();
     if running {
-        for a in &accounts {
-            recent.insert(a.clone(), Instant::now());
-        }
+        recent.extend(accounts.iter().map(|a| ((a.clone(), None), now)));
+        recent.extend(pairs.iter().map(|(a, o)| ((a.clone(), Some(o.clone())), now)));
     }
-    recent.retain(|_, t| t.elapsed() <= grace);
-    accounts.extend(recent.keys().cloned());
+    recent.retain(|_, seen| (0.0..=grace).contains(&(now - *seen)) && since.is_none_or(|since| *seen >= since));
+    for (acct, org) in recent.keys().cloned() {
+        match org {
+            Some(org) => pairs.insert((acct, org)),
+            None => accounts.insert(acct),
+        };
+    }
     AppState {
         running,
-        uncertain: accounts.is_empty(),
+        uncertain: accounts.is_empty() && pairs.is_empty(),
         accounts,
         pairs,
         source: if sources.is_empty() { "unknown".into() } else { sources.join(" + ") },
@@ -98,11 +119,19 @@ pub fn detect(ctx: &Ctx) -> AppState {
 }
 
 pub fn is_running(ctx: &Ctx) -> bool {
-    if let Some(r) = ctx.fake.running {
-        return r;
+    running(ctx).0
+}
+
+/// Whether Desktop runs, and since when (in Unix seconds), if the system tells.
+fn running(ctx: &Ctx) -> (bool, Option<f64>) {
+    if let Some(running) = ctx.fake.running {
+        return (running, ctx.fake.since);
     }
-    // If the process table cannot be read, assume Desktop runs: the safe side.
-    process::desktop_running().unwrap_or(true)
+    match process::claude() {
+        Some(pids) => (!pids.is_empty(), pids.into_iter().filter_map(process::started).min_by(f64::total_cmp)),
+        // If the process table cannot be read, assume Desktop runs: the safe side.
+        None => (true, None),
+    }
 }
 
 /// Why Claude could not be made ready for a change to its sign-in.
@@ -500,9 +529,19 @@ mod process {
         contains(path, SQUIRREL) && path.ends_with(b"/ShipIt")
     }
 
+    /// Claude's main process, without its helpers.
     #[cfg(target_os = "macos")]
-    pub fn desktop_running() -> Option<bool> {
-        pids(|p| p.ends_with(MAIN)).map(|found| !found.is_empty())
+    pub fn claude() -> Option<Vec<i32>> {
+        pids(|p| p.ends_with(MAIN))
+    }
+
+    /// When a process started, in Unix seconds.
+    #[cfg(target_os = "macos")]
+    pub fn started(pid: i32) -> Option<f64> {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of_val(&info) as i32;
+        let read = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+        (read == size).then(|| info.pbi_start_tvsec as f64 + info.pbi_start_tvusec as f64 / 1e6)
     }
 
     /// Claude or any of its helpers.
@@ -524,7 +563,7 @@ mod process {
         use std::process::{Command, Stdio};
         const TERMINATE: &str = "ObjC.import('AppKit'); function run(pids) { pids.forEach(pid => \
              $.NSRunningApplication.runningApplicationWithProcessIdentifier(+pid).terminate) }";
-        let claude = pids(|p| p.ends_with(MAIN)).unwrap_or_default();
+        let claude = claude().unwrap_or_default();
         // Should this fail, Claude stays open, and that is what whoever waits for it says.
         let _ = Command::new("/usr/bin/osascript")
             .args(["-l", "JavaScript", "-e", TERMINATE])
@@ -609,8 +648,19 @@ mod process {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn desktop_running() -> Option<bool> {
-        pids(&[Role::Main]).map(|found| !found.is_empty())
+    pub fn claude() -> Option<Vec<i32>> {
+        pids(&[Role::Main])
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn started(pid: i32) -> Option<f64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // Counted after the name, the second field, which can have spaces and parentheses: the 22nd,
+        // in clock ticks since the system started.
+        let ticks: f64 = stat.rsplit(')').next()?.split_whitespace().nth(19)?.parse().ok()?;
+        let up: f64 = std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()?;
+        let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
+        Some(crate::fsx::now_secs() - (up - ticks / per_second))
     }
 
     /// Claude or any of its helpers.
@@ -622,7 +672,7 @@ mod process {
     /// SIGTERM to Claude itself, which then takes its helpers along.
     #[cfg(target_os = "linux")]
     pub fn ask_to_quit() {
-        for pid in pids(&[Role::Main]).unwrap_or_default() {
+        for pid in claude().unwrap_or_default() {
             unsafe { libc::kill(pid, libc::SIGTERM) };
         }
     }
@@ -654,7 +704,7 @@ mod process {
 
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub fn app_running() -> bool {
-        desktop_running().unwrap_or(true)
+        claude().is_none_or(|found| !found.is_empty())
     }
 
     /// On Linux the system's package manager updates Claude.
@@ -676,8 +726,9 @@ mod process {
         anyhow::bail!("starting Claude is not supported on this system yet")
     }
 
+    /// Claude and its helpers, which are the same program.
     #[cfg(windows)]
-    pub fn desktop_running() -> Option<bool> {
+    pub fn claude() -> Option<Vec<u32>> {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -693,7 +744,7 @@ mod process {
             }
             let mut entry: PROCESSENTRY32W = std::mem::zeroed();
             entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-            let mut found = false;
+            let mut found = Vec::new();
             let mut ok = Process32FirstW(snap, &mut entry) != 0;
             while ok {
                 let len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
@@ -711,14 +762,11 @@ mod process {
                                 || path.contains("\\windowsapps\\claude")
                                 || path.contains("\\app-")
                             {
-                                found = true;
+                                found.push(entry.th32ProcessID);
                             }
                         }
                         CloseHandle(handle);
                     }
-                }
-                if found {
-                    break;
                 }
                 ok = Process32NextW(snap, &mut entry) != 0;
             }
@@ -727,8 +775,33 @@ mod process {
         }
     }
 
+    #[cfg(windows)]
+    pub fn started(pid: u32) -> Option<f64> {
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+        let [started, ended, kernel, user] = &mut times;
+        let read = unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let read = GetProcessTimes(handle, started, ended, kernel, user) != 0;
+            CloseHandle(handle);
+            read
+        };
+        // Counted from 1601, in steps of 100 ns.
+        let steps = u64::from(started.dwHighDateTime) << 32 | u64::from(started.dwLowDateTime);
+        read.then(|| steps as f64 / 1e7 - 11_644_473_600.0)
+    }
+
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    pub fn desktop_running() -> Option<bool> {
+    pub fn claude() -> Option<Vec<u32>> {
+        None
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    pub fn started(_: u32) -> Option<f64> {
         None
     }
 }
@@ -957,6 +1030,21 @@ mod tests {
         fs::write(path, text).unwrap();
         let t = std::time::UNIX_EPOCH + Duration::from_secs(secs);
         fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    #[test]
+    fn the_system_tells_when_a_process_started() {
+        use std::process::{Command, Stdio};
+        // Either waits for its input.
+        let program = if cfg!(windows) { "cmd" } else { "cat" };
+        let before = fsx::now_secs();
+        let mut child = Command::new(program).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let after = fsx::now_secs();
+        let started = process::started(child.id() as _);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // Linux counts in steps of 10 ms, and Windows keeps time in steps of 16.
+        assert!((before - 0.1..after + 0.1).contains(&started.unwrap()), "{started:?}, not in {before}..{after}");
     }
 
     /// A context reading Desktop's log from the folders `names` in `tmp`.

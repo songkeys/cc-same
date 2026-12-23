@@ -76,7 +76,7 @@ impl Env {
     fn ctx_with(&self, running: bool, active: Option<Vec<String>>) -> Ctx {
         let paths = self.paths();
         let config = Config::load(&paths).unwrap();
-        Ctx::new(paths, config, FakeDesktop { running: Some(running), active }, LogSink::Silent)
+        Ctx::new(paths, config, FakeDesktop { running: Some(running), active, ..Default::default() }, LogSink::Silent)
     }
 
     fn ctx(&self) -> Ctx {
@@ -87,6 +87,11 @@ impl Env {
         let d = self.user_data.join(Surface::Code.dir_name()).join(p.0).join(p.1);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    fn list(&self, p: (&str, &str)) -> Partition {
+        let (surface, path) = (Surface::Code, self.code(p));
+        Partition { surface, acct: p.0.into(), org: p.1.into(), path, is_link: false }
     }
 
     fn record(&self, p: (&str, &str), u: &str, mtime_ms: i64, fields: Value) -> PathBuf {
@@ -712,15 +717,9 @@ fn activate(e: &Env, p: (&str, &str)) {
 #[test]
 fn the_open_account_is_the_one_signed_in_to() {
     let e = Env::new();
-    let list = |p: (&str, &str)| Partition {
-        surface: Surface::Code,
-        acct: p.0.into(),
-        org: p.1.into(),
-        path: e.code(p),
-        is_link: false,
-    };
+    let list = |p| e.list(p);
     let running = |on: bool| {
-        Ctx::new(e.paths(), Config::default(), FakeDesktop { running: Some(on), active: None }, LogSink::Silent)
+        Ctx::new(e.paths(), Config::default(), FakeDesktop { running: Some(on), ..Default::default() }, LogSink::Silent)
     };
     activate(&e, A);
     let app = desktop::detect(&running(true));
@@ -736,6 +735,41 @@ fn the_open_account_is_the_one_signed_in_to() {
     // Closed: nothing is open.
     let app = desktop::detect(&running(false));
     assert_eq!((app.open_account, app.open_org), (None, None));
+}
+
+/// One login in two organizations: Claude has only one of them open, and says which in a line it
+/// writes in every run.
+#[test]
+fn an_organization_that_is_not_open_is_kept_in_step() {
+    let e = Env::new();
+    let (work, home) = (A, (A.0, B.1));
+    let claude = |since| {
+        let fake = FakeDesktop { running: Some(true), since, ..Default::default() };
+        Ctx::new(e.paths(), Config::default(), fake, LogSink::Silent)
+    };
+    let loaded = |ctx: &Ctx| {
+        let app = desktop::detect(ctx);
+        [work, home, B].map(|p| app.loaded(&e.list(p)))
+    };
+    activate(&e, work);
+    let line = desktop::last_init(&claude(None)).unwrap().at.unwrap();
+    assert_eq!(loaded(&claude(None)), [true, true, false], "no telling when Claude started");
+    assert_eq!(loaded(&claude(Some(line + 1.0))), [true, true, false], "the line is from an earlier run");
+    let mut ctx = claude(Some(line + 0.9));
+    assert_eq!(loaded(&ctx), [true, false, false]);
+    let x = uid();
+    for (at, title) in [(100_000, "v1"), (200_000, "v2")] {
+        e.record(work, &x, at, json!({"title": title}));
+        e.sync_with(&ctx);
+        assert_eq!(e.read(home, &x)["title"], title);
+    }
+    // In the other organization now, Claude may still be saving the list it left.
+    activate(&e, home);
+    assert_eq!(loaded(&ctx), [true, true, false]);
+    // Started again, signed in to B, it saves neither.
+    activate(&e, B);
+    ctx.fake.since = Some(fsx::now_secs());
+    assert_eq!(loaded(&ctx), [false, false, true]);
 }
 
 /// After days of running, the line about the account in use sits far back in `main.log`. It
@@ -758,8 +792,12 @@ fn a_line_far_back_in_the_log_still_counts() {
     let chatter = "2026-09-28 10:00:01 [info] [other] something else happened\n".repeat(100_000);
     log.write_all(chatter.as_bytes()).unwrap();
     assert!(fs::metadata(e.logs.join("main.log")).unwrap().len() > 5 * 1024 * 1024);
-    let ctx =
-        Ctx::new(e.paths(), Config::default(), FakeDesktop { running: Some(true), active: None }, LogSink::Silent);
+    let ctx = Ctx::new(
+        e.paths(),
+        Config::default(),
+        FakeDesktop { running: Some(true), ..Default::default() },
+        LogSink::Silent,
+    );
     let app = desktop::detect(&ctx);
     assert_eq!(app.pairs.iter().collect::<Vec<_>>(), [&(A.0.to_string(), A.1.to_string())]);
     assert_eq!(app.open_account.as_deref(), Some(A.0));
@@ -778,8 +816,12 @@ fn switching_accounts_while_claude_runs() {
     // Long enough that the account left at step 2 is still read-only when the agent notices the
     // changes there: they have to follow by themselves once the grace period is over.
     let config = Config { switch_grace_seconds: 3.0, notify: false, ..Config::default() };
-    let ctx =
-        Arc::new(Ctx::new(paths, config.clone(), FakeDesktop { running: Some(true), active: None }, LogSink::Silent));
+    let ctx = Arc::new(Ctx::new(
+        paths,
+        config.clone(),
+        FakeDesktop { running: Some(true), ..Default::default() },
+        LogSink::Silent,
+    ));
     config.save(&ctx.paths).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let agent = {
