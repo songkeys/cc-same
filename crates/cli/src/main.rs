@@ -479,6 +479,7 @@ fn sync(ctx: &Ctx, yes: bool) -> Result<()> {
 }
 
 fn install(ctx: &Ctx, yes: bool) -> Result<()> {
+    service::ensure_outside_packages()?;
     let (plan, _, _) = plan::build_plan(ctx, None, None);
     let labels = cc_same_core::scan::account_labels(ctx);
     println!("First sync:");

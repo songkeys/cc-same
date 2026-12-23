@@ -75,8 +75,30 @@ impl Heartbeat {
     }
 }
 
+/// Fails inside a Windows app package, such as Claude Desktop's, which is where a Claude Code
+/// session runs what it starts. The `Run` value and the new folders in AppData made there are the
+/// package's own: Windows does not see them at login. Where such a folder really is tells.
+pub fn ensure_outside_packages() -> Result<()> {
+    let (true, Some(roaming), Some(local)) = (cfg!(windows), dirs::config_dir(), dirs::data_local_dir()) else {
+        return Ok(());
+    };
+    let probe = roaming.join(format!("{}{}", fsx::TMP_PREFIX, std::process::id()));
+    fs::create_dir_all(&probe)?;
+    let real = fs::canonicalize(&probe);
+    let _ = fs::remove_dir(&probe);
+    let packages = fs::canonicalize(local.join("Packages"));
+    if matches!((real, packages), (Ok(real), Ok(packages)) if real.starts_with(&packages)) {
+        anyhow::bail!(
+            "background sync can't be turned on or off from inside Claude: Windows keeps changes made there to \
+             Claude itself. Use a terminal you open yourself, or CC Same opened from the Start menu"
+        );
+    }
+    Ok(())
+}
+
 /// Copy `exe` into `<state>/bin` and register it to run `watch` at login, starting it now.
 pub fn install(ctx: &Ctx, exe: &Path, name: &str) -> Result<PathBuf> {
+    ensure_outside_packages()?;
     let bin = ctx.paths.bin_dir();
     fsx::create_private_dir_all(&bin)?;
     let installed = bin.join(name);
@@ -156,6 +178,7 @@ fn clear_download_mark(path: &Path) {
 fn clear_download_mark(_path: &Path) {}
 
 pub fn uninstall(ctx: &Ctx) -> Result<()> {
+    ensure_outside_packages()?;
     platform::unregister(ctx)?;
     stop_heartbeat_agent(ctx);
     Ok(())
@@ -623,6 +646,12 @@ mod tests {
         assert_eq!(program.last().map(String::as_str), Some("watch"));
         assert!(program.windows(2).any(|w| w[0] == "--state-dir" && Path::new(&w[1]) == paths.state_dir));
         assert!(program.windows(2).any(|w| w[0] == "--user-data" && Path::new(&w[1]) == paths.user_data));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_started_normally_is_outside_packages() {
+        super::ensure_outside_packages().unwrap();
     }
 
     #[cfg(target_os = "macos")]
