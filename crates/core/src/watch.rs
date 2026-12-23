@@ -228,7 +228,7 @@ mod tests {
         let mut paths = Paths::new(tmp.path().join("Claude"), tmp.path().join("state"));
         paths.desktop_logs = vec![tmp.path().join("logs")];
         let sessions = paths.surface_root(Surface::Code);
-        let fake = FakeDesktop { running: Some(true), active: Some(vec![OPEN.into()]) };
+        let fake = FakeDesktop { running: Some(true), active: Some(vec![OPEN.into()]), ..Default::default() };
         let ctx = Ctx::new(paths, Config::default(), fake, LogSink::Silent);
         let save = |account: &str, file: &str| {
             std::thread::sleep(Duration::from_millis(20)); // some file systems keep coarse times

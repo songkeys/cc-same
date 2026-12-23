@@ -53,19 +53,22 @@ back into real ones.
 ## One writer at a time
 
 Copying between folders that Desktop also writes would race it, except that Desktop only ever writes
-**one** of them: the account it has loaded. CC Same builds on that:
+**one** of them: the account it has loaded, in one organization. CC Same builds on that:
 
-1. It works out which account Desktop has loaded, from the newest
+1. It works out which index Desktop has loaded, from the newest
    `[LocalSessionManager] Initialization succeeded — accountId=…, orgId=…` line in Desktop's
    `main.log` (on Windows in `%LOCALAPPDATA%\Claude\logs`, or in the data folder with an older
-   Desktop: the newest one counts), and `lastKnownAccountUuid` in its `config.json`. If Desktop
-   is running but neither can be read, every index counts as loaded. What the app calls open is
+   Desktop: the newest one counts), and `lastKnownAccountUuid` in its `config.json`. Desktop writes
+   such a line whenever it loads an index: at the start, and when the account or the organization
+   changes. A line from before its process started is about an earlier run and doesn't count. Until
+   there is a newer one, every organization of the account in `config.json` counts as loaded, and
+   if Desktop is running but neither can be read, every index does. What the app calls open is
    narrower: the account in `lastKnownAccountUuid`, since the newest log line can predate the
    last sign-in.
 2. It never modifies an index Desktop has loaded. It copies that index's changes to all the
    others as they happen.
-3. After you switch accounts or quit, the index you left is caught up. A just-left account stays
-   read-only for 30 seconds while Desktop flushes it.
+3. After you switch accounts or organizations, or quit, the index you left is caught up. One that
+   Desktop just left stays read-only for 30 seconds while Desktop flushes it.
 4. An index CC Same has never seen (an account signing in for the first time, or every account
    on the very first run) is the one exception: sessions it lacks can be added while it is loaded,
    because nothing in it is overwritten. Desktop shows them after one restart, and the app tells

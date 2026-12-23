@@ -3,6 +3,14 @@
 What changed in each version of CC Same. The app shows these notes after it updates, and under
 Settings › Updates.
 
+## Unreleased
+
+### Changed
+
+- **Organizations of one login stay in step while Claude is open.** Claude shows one organization at
+  a time, but CC Same took every organization of the login for open, and caught them up only once you
+  switched accounts or quit Claude. Now only the one Claude shows waits.
+
 ## 0.1.15 - 2026-12-23
 
 ### Added

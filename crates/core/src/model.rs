@@ -268,9 +268,10 @@ impl Plan {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct AppState {
     pub running: bool,
-    /// Accounts Desktop may have loaded (conservative: includes a just-left account).
+    /// Accounts Desktop may have loaded, in whichever organization (conservative: includes a
+    /// just-left account).
     pub accounts: BTreeSet<String>,
-    /// Exact (account, org) pairs from Desktop's log, when known.
+    /// Exact (account, org) pairs from Desktop's log, when known, with a just-left one.
     pub pairs: BTreeSet<(String, String)>,
     /// Running, but we cannot tell which account: treat every index as loaded.
     pub uncertain: bool,
