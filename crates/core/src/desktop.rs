@@ -174,13 +174,14 @@ pub fn quit(ctx: &Ctx, timeout: Duration, watch: &Watch) -> anyhow::Result<()> {
     let log = log_files(ctx).into_iter().find(|path| path.ends_with("main.log")).unwrap_or_default();
     let mut log = QuitLog::start(&log);
     process::ask_to_quit();
-    wait_for_quit(process::app_running, &mut log, (timeout, CONFIRM_TIMEOUT), watch)
+    wait_for_quit(process::app_running, process::ask_to_quit, &mut log, (timeout, CONFIRM_TIMEOUT), watch)
 }
 
 /// Wait while `running`, following the quit in `log`: `limits` is how long Claude may say nothing,
-/// then how long it may keep its question open.
+/// then how long it may keep its question open. `ask` asks it to quit once more.
 fn wait_for_quit(
     running: impl Fn() -> bool,
+    ask: impl Fn(),
     log: &mut QuitLog,
     limits: (Duration, Duration),
     watch: &Watch,
@@ -189,14 +190,14 @@ fn wait_for_quit(
     watch.tell(quitting);
     let mut deadline = Some(Instant::now() + limits.0);
     while running() {
-        if let Some(news) = log.read().filter(|n| *n != quitting) {
-            quitting = news;
-            deadline = match quitting {
-                Quitting::Asked => deadline,
-                Quitting::Confirming => Some(Instant::now() + limits.1),
-                Quitting::AfterWork => None,
-            };
-            watch.tell(quitting);
+        match log.read() {
+            Some(Quitting::Asked) => ask(),
+            Some(news) if news != quitting => {
+                quitting = news;
+                deadline = (quitting == Quitting::Confirming).then(|| Instant::now() + limits.1);
+                watch.tell(quitting);
+            }
+            _ => {}
         }
         if watch.stopped() {
             return Err(NotReady::Stopped.into());
@@ -244,7 +245,8 @@ impl QuitLog {
 }
 
 /// The latest word on a quit in some of Claude's log: its quit guard vetoing the quit to ask,
-/// then deferring it when the answer is to wait.
+/// then deferring it when the answer is to wait. `Asked` when Claude has to be asked once more:
+/// while an artifact installed as an app is open, the first quit only takes Claude out of sight.
 fn quit_news(text: &[u8]) -> Option<Quitting> {
     let has = |line: &[u8], needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
     text.split(|b| *b == b'\n').fold(None, |news, line| {
@@ -252,6 +254,8 @@ fn quit_news(text: &[u8]) -> Option<Quitting> {
             Some(Quitting::Confirming)
         } else if has(line, b"[updater-guard] restart deferred") {
             Some(Quitting::AfterWork)
+        } else if has(line, b"staying up out of sight instead of quitting") {
+            Some(Quitting::Asked)
         } else {
             news
         }
@@ -507,13 +511,23 @@ mod process {
         pids(is_updater).is_some_and(|found| !found.is_empty())
     }
 
-    /// SIGTERM: Electron quits the way it does from the Dock or the menu, without the
-    /// "control Claude" permission prompt an Apple Event would bring.
+    /// The way the Dock's Quit does, so that Claude asks before it stops work in progress: on a
+    /// signal it no longer does. AppKit's request needs no "control Claude" permission, which an
+    /// Apple event of our own would.
     #[cfg(target_os = "macos")]
     pub fn ask_to_quit() {
-        for pid in pids(|p| p.ends_with(MAIN)).unwrap_or_default() {
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-        }
+        use std::process::{Command, Stdio};
+        const TERMINATE: &str = "ObjC.import('AppKit'); function run(pids) { pids.forEach(pid => \
+             $.NSRunningApplication.runningApplicationWithProcessIdentifier(+pid).terminate) }";
+        let claude = pids(|p| p.ends_with(MAIN)).unwrap_or_default();
+        // Should this fail, Claude stays open, and that is what whoever waits for it says.
+        let _ = Command::new("/usr/bin/osascript")
+            .args(["-l", "JavaScript", "-e", TERMINATE])
+            .args(claude.iter().map(i32::to_string))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 
     #[cfg(target_os = "macos")]
@@ -640,6 +654,8 @@ mod tests {
             b"2026-10-01 20:00:09 [info] [updater-guard] restart deferred; 2 local session(s) still running\n";
         assert_eq!(quit_news(waiting), Some(Quitting::AfterWork));
         assert_eq!(quit_news(b"2026-10-01 20:00:00 [info] willQuit: handler is ready for quit, so quitting\n"), None);
+        let hidden = b"2026-12-23 20:00:00 [info] beforeQuit: staying up out of sight instead of quitting\n";
+        assert_eq!(quit_news(hidden), Some(Quitting::Asked));
     }
 
     /// A stand-in for Claude while it quits: whether it runs, and its log.
@@ -681,7 +697,9 @@ mod tests {
             let watch = Watch { progress: Some(&tell), stop: Some(stop) };
             let running = self.running.clone();
             let limits = (Duration::from_millis(limits.0), Duration::from_millis(limits.1));
-            let result = wait_for_quit(|| running.load(Ordering::Relaxed), &mut log, limits, &watch)
+            // Asked once more, it does quit.
+            let ask = || self.running.store(false, Ordering::Relaxed);
+            let result = wait_for_quit(|| running.load(Ordering::Relaxed), ask, &mut log, limits, &watch)
                 .map_err(|e| *e.downcast_ref::<NotReady>().unwrap());
             (heard.into_inner().unwrap(), result)
         }
@@ -728,6 +746,15 @@ mod tests {
     }
 
     #[test]
+    fn claude_that_only_goes_out_of_sight_is_asked_once_more() {
+        let claude = Claude::new();
+        let log = claude.log();
+        claude.says("beforeQuit: staying up out of sight instead of quitting");
+        let (heard, result) = claude.wait(log, &AtomicBool::new(false), (5000, 5000));
+        assert_eq!((heard, result), (vec![Quitting::Asked], Ok(())));
+    }
+
+    #[test]
     fn claude_gets_a_limit_for_saying_nothing_and_for_asking() {
         let claude = Claude::new();
         let stop = AtomicBool::new(false);
@@ -740,6 +767,7 @@ mod tests {
         let running = claude.running.clone();
         let result = wait_for_quit(
             || running.load(Ordering::Relaxed),
+            || (),
             &mut log,
             (Duration::from_millis(100), Duration::from_millis(400)),
             &Watch::default(),

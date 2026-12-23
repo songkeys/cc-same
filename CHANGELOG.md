@@ -26,6 +26,9 @@ Settings › Updates.
   knew what it had synced. It leaves the file alone now, writes nothing, and names the file.
 - **A crash in the middle of an account switch could lose a sign-in.** Each step is now noted
   before it is made, so an interrupted switch can be undone.
+- **Switching accounts stopped Claude in the middle of its work.** Since about November Claude no
+  longer asks when it is told to quit the way CC Same did. CC Same now asks it the way the Dock
+  does, so with work in progress Claude asks first again, and can finish before the switch.
 - **Security fixes** in the TLS library the app checks for updates with (rustls 0.23.46).
 
 ## 0.1.14 - 2026-11-23
