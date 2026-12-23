@@ -111,6 +111,24 @@ fn set_private(_file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Flush `dir`'s entries to disk, so a rename into or out of it outlasts a power cut.
+///
+/// Unix only. A file system that cannot flush a folder (some network and FUSE mounts answer
+/// `EINVAL` or `ENOTSUP`) is let be: it gives no such guarantee to keep. Windows cannot open a
+/// folder to flush it with the standard library; there this does nothing.
+#[cfg(unix)]
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    match File::open(dir)?.sync_all() {
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => Ok(()),
+        other => other,
+    }
+}
+
+#[cfg(not(unix))]
+pub fn sync_dir(_dir: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 /// Write `payload` to `path` through a temporary file in the same folder, fsync it, give it
 /// `mtime_ns`, then rename it into place. With `no_clobber` an existing file is left alone and
 /// `Ok(false)` is returned. Never writes through a symlink.
