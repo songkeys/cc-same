@@ -604,7 +604,7 @@ mod tests {
             paths.claude_json = tmp.path().join(".claude.json");
             paths.claude_settings = tmp.path().join(".claude/settings.json");
             paths.projects = vec![tmp.path().join(".claude/projects")];
-            paths.desktop_logs = tmp.path().join("Logs");
+            paths.desktop_logs = vec![tmp.path().join("Logs")];
             fs::create_dir_all(&paths.user_data).unwrap();
             let fake = FakeDesktop { running: Some(false), active: None };
             let ctx = Arc::new(Ctx::new(paths, Config::default(), fake, LogSink::Silent));

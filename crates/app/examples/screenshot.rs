@@ -416,12 +416,12 @@ mod mac {
             let tmp = tempfile::tempdir()?;
             let root = tmp.path().to_path_buf();
             let mut paths = Paths::new(root.join("Claude"), root.join("state"));
-            paths.desktop_logs = root.join("logs");
+            paths.desktop_logs = vec![root.join("logs")];
             paths.projects = vec![root.join("projects")];
             paths.claude_settings = root.join("settings.json");
             paths.claude_json = root.join("claude.json");
             fs::create_dir_all(&paths.user_data)?;
-            fs::create_dir_all(&paths.desktop_logs)?;
+            fs::create_dir_all(&paths.desktop_logs[0])?;
             fs::create_dir_all(root.join("projects").join("-Users-ada-code-app"))?;
             fs::write(&paths.claude_settings, json!({"cleanupPeriodDays": 3650}).to_string())?;
             fs::write(
