@@ -552,22 +552,25 @@ mod process {
 
     /// What a process is to Claude, by its name and command line. The official package runs as
     /// `claude-desktop`; community builds run as `Claude`, or as Electron with claude-desktop on its
-    /// command line. Claude's crash reporter, which stays behind once Claude has quit, and Claude
-    /// Code (`claude`) are neither. A process that has ended, but that its parent has not noted
-    /// yet, has no command line left.
+    /// command line. The helpers of an Electron that other apps use too name only the folder Claude
+    /// keeps its data in. Claude's crash reporter, which stays behind once Claude has quit, and
+    /// Claude Code (`claude`) are neither. A process that has ended, but that its parent has not
+    /// noted yet, has no command line left.
     #[cfg(target_os = "linux")]
     pub fn role(name: &str, command: impl FnOnce() -> Vec<u8>) -> Option<Role> {
         let electron = name == "electron";
         if !electron && name != "Claude" && !name.starts_with("claude-desktop") {
             return None;
         }
-        let command = command();
-        let has = |text: &[u8]| command.windows(text.len()).any(|w| w == text);
-        if command.is_empty() || (electron && !has(b"claude-desktop")) {
+        // NUL bytes end the arguments, but one that Chromium forked and renamed has spaces.
+        let command = String::from_utf8_lossy(&command()).replace('\0', " ");
+        let has_its_data = |arg: &str| arg.starts_with("user-data-dir=") && arg.trim_end().ends_with("/Claude");
+        let is_claude = !electron || command.contains("claude-desktop") || command.split(" --").any(has_its_data);
+        if command.is_empty() || !is_claude {
             return None;
         }
         // Chromium starts each of its helpers with one.
-        Some(if has(b"--type=") { Role::Helper } else { Role::Main })
+        Some(if command.contains(" --type=") { Role::Helper } else { Role::Main })
     }
 
     /// This user's processes that are Claude's; `None` when the table cannot be read.
@@ -890,12 +893,18 @@ mod tests {
         assert_eq!(role("claude-desktop", claude), Some(Main));
         assert_eq!(role("claude-desktop", &format!("{claude} claude://code/new")), Some(Main));
         assert_eq!(role("claude-desktop", &format!("{claude} --type=zygote --no-zygote-sandbox")), Some(Helper));
-        // One that Chromium forked and renamed has spaces between its arguments.
-        let renderer = format!("{claude} --type=renderer --lang=en-US").into_bytes();
-        assert_eq!(process::role("claude-desktop", || renderer), Some(Helper));
+        let renamed = |name: &str, command: String| process::role(name, || command.into_bytes());
+        assert_eq!(renamed("claude-desktop", format!("{claude} --type=renderer --lang=en-US")), Some(Helper));
         assert_eq!(role("claude-desktop", ""), None, "ended, not cleaned up yet");
         assert_eq!(role("electron", "/usr/bin/electron /usr/lib/claude-desktop/app.asar"), Some(Main));
         assert_eq!(role("electron", "/usr/bin/electron /usr/lib/other/app.asar"), None);
+        // An Electron that several apps share.
+        let helper = |of: &str| {
+            format!("/usr/lib/electron/electron --type=utility --user-data-dir=/home/a/.config/{of} --lang=C")
+        };
+        assert_eq!(role("electron", &helper("Claude")), Some(Helper));
+        assert_eq!(renamed("electron", helper("Claude")), Some(Helper));
+        assert_eq!(role("electron", &helper("Other")), None);
         assert_eq!(role("chrome_crashpad", "/usr/lib/claude-desktop/chrome_crashpad_handler --no-rate-limit"), None);
         assert_eq!(role("claude", "claude --plugin-dir /usr/lib/claude-desktop/resources"), None);
     }
