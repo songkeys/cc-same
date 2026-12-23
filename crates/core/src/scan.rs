@@ -246,13 +246,13 @@ pub fn union_of(states: &[PartState]) -> HashSet<String> {
     states.iter().flat_map(|s| s.records.iter().filter(|(_, r)| r.data.is_some()).map(|(u, _)| u.clone())).collect()
 }
 
-/// How many sessions each account has that no other account has a copy of.
+/// How many sessions each account has that no other account has a readable copy of.
 pub fn only_in(states: &[PartState]) -> BTreeMap<String, usize> {
     // Each session's one account; none once a second one turns up.
     let mut holders: BTreeMap<&str, Option<&str>> = BTreeMap::new();
     for s in states {
         let acct = Some(s.part.acct.as_str());
-        for uuid in s.records.keys() {
+        for (uuid, _) in s.records.iter().filter(|(_, r)| r.data.is_some()) {
             let holder = holders.entry(uuid).or_insert(acct);
             if *holder != acct {
                 *holder = None;
@@ -436,8 +436,10 @@ mod tests {
         desk.save(ADA, CHAT, "chat", 0);
         desk.save(BOB, CHAT, "chat", 0);
         desk.save(BOB, NOTES, "notes", 0);
-        // Bob's list in Ada's organization has them as well: still nobody else's.
+        // Bob's list in Ada's organization has them as well: still nobody else's. Ada's copy is
+        // damaged, so it is no copy.
         desk.save((BOB.0, ADA.1), NOTES, "notes", 0);
+        fs::write(desk.folder(ADA).join(format!("local_{NOTES}.json")), "{").unwrap();
         let states: Vec<PartState> =
             discover(&desk.ctx, Surface::Code).iter().map(|p| scan_partition(&desk.ctx, p)).collect();
         assert_eq!(only_in(&states), BTreeMap::from([(BOB.0.to_string(), 1)]));
