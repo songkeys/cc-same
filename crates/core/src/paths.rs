@@ -3,7 +3,7 @@
 //! | | Claude Desktop data | Desktop logs | cc-same state |
 //! |---|---|---|---|
 //! | macOS | `~/Library/Application Support/Claude` | `~/Library/Logs/Claude` | `~/Library/Application Support/cc-same` |
-//! | Windows | `%APPDATA%\Claude` (Store build: `%LOCALAPPDATA%\Claude-Data\<package>`, before Desktop 3 `%LOCALAPPDATA%\Packages\<package>\LocalCache\Roaming\Claude`) | `<data>\logs` (Store build: `%LOCALAPPDATA%\Claude\Logs`) | `%APPDATA%\cc-same` |
+//! | Windows | `%APPDATA%\Claude` (Store build: `%LOCALAPPDATA%\Claude-Data\<package>`, before Desktop 3 `%LOCALAPPDATA%\Packages\<package>\LocalCache\Roaming\Claude`) | `%LOCALAPPDATA%\Claude\logs` (older builds: `<data>\logs`) | `%APPDATA%\cc-same` |
 //! | Linux | `~/.config/Claude` | `<data>/logs` | `~/.local/share/cc-same` |
 //!
 //! Every location can be overridden with an environment variable (`CC_SAME_USER_DATA`,
@@ -17,11 +17,8 @@ use std::path::{Path, PathBuf};
 pub struct Paths {
     /// Claude Desktop's user data directory.
     pub user_data: PathBuf,
-    /// Claude Desktop's log directory (holds `main.log`).
-    pub desktop_logs: PathBuf,
-    /// Other folders Desktop may write `main.log` to, read along with `desktop_logs`: the
-    /// newest log wins.
-    pub extra_desktop_logs: Vec<PathBuf>,
+    /// The folders Claude Desktop may write `main.log` to. The newest log wins.
+    pub desktop_logs: Vec<PathBuf>,
     /// Our state: config, snapshots, trash, lock.
     pub state_dir: PathBuf,
     /// Our log file (used by the background agent).
@@ -46,14 +43,14 @@ impl Paths {
             adopt_legacy_state(&dir);
             dir
         });
-        let mut paths = Paths::new(user_data, state_dir);
-        let local = if cfg!(windows) { dirs::data_local_dir() } else { None };
-        paths.extra_desktop_logs = extra_desktop_logs(&paths.desktop_logs, env_path, local);
-        paths
+        Paths::new(user_data, state_dir)
     }
 
     pub fn new(user_data: PathBuf, state_dir: PathBuf) -> Paths {
-        let desktop_logs = env_path("CC_SAME_DESKTOP_LOG_DIR").unwrap_or_else(|| default_desktop_logs(&user_data));
+        let desktop_logs = match env_path("CC_SAME_DESKTOP_LOG_DIR") {
+            Some(dir) => vec![dir],
+            None => default_desktop_logs(&user_data),
+        };
         let log_file = default_log_file(&state_dir);
         let claude_home = env_path("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home().join(".claude"));
         let projects = match env::var_os("CC_SAME_PROJECTS") {
@@ -69,7 +66,6 @@ impl Paths {
         Paths {
             user_data,
             desktop_logs,
-            extra_desktop_logs: Vec::new(),
             state_dir,
             log_file,
             projects,
@@ -228,29 +224,17 @@ fn is_claude_package(family: &str) -> bool {
             .is_some_and(|(name, _)| ["Claude", "AnthropicPBC.Claude"].iter().any(|n| name.eq_ignore_ascii_case(n)))
 }
 
-/// Log folders besides the usual one. A Store build of Desktop writes `main.log` to
-/// `%LOCALAPPDATA%\Claude\Logs` (`local` is `%LOCALAPPDATA%`, on Windows only), while the
-/// `main.log` in `<data>\logs` can stand still for months; read alone, that one names an account
-/// and organization from a long-gone start. None when `CC_SAME_USER_DATA` or
-/// `CC_SAME_DESKTOP_LOG_DIR` is set (`var` reads them), so tests and scripts that point somewhere
-/// read only that.
-fn extra_desktop_logs(
-    desktop_logs: &Path,
-    var: impl Fn(&str) -> Option<PathBuf>,
-    local: Option<PathBuf>,
-) -> Vec<PathBuf> {
-    if var("CC_SAME_USER_DATA").is_some() || var("CC_SAME_DESKTOP_LOG_DIR").is_some() {
-        return Vec::new();
-    }
-    local.map(|local| local.join("Claude").join("Logs")).into_iter().filter(|dir| dir != desktop_logs).collect()
-}
-
-fn default_desktop_logs(user_data: &Path) -> PathBuf {
+/// On Windows Desktop has moved its log out of its data folder, to the same place for every build,
+/// and left the old `main.log` behind: read alone, that one names an account from months ago.
+fn default_desktop_logs(user_data: &Path) -> Vec<PathBuf> {
     if cfg!(target_os = "macos") {
-        home().join("Library").join("Logs").join("Claude")
-    } else {
-        user_data.join("logs")
+        return vec![home().join("Library").join("Logs").join("Claude")];
     }
+    let mut dirs = vec![user_data.join("logs")];
+    if cfg!(windows) && user_data == default_user_data() {
+        dirs.extend(dirs::data_local_dir().map(|local| local.join("Claude").join("logs")));
+    }
+    dirs
 }
 
 /// What this tool was called before; its state moves over on first use.
@@ -350,24 +334,15 @@ mod tests {
         assert_eq!(newest_windows_user_data(Some(&roaming), Some(&local)), Some(new));
     }
 
-    /// The Store build's log folder is read besides the usual one, unless the data or log folder
-    /// was pointed at: then only that is read.
+    /// The agent and the CLI build their paths from the data folder they are given.
+    #[cfg(windows)]
     #[test]
-    fn the_store_log_folder_is_read_unless_a_folder_is_pointed_at() {
-        let local = PathBuf::from("Local");
-        let usual = PathBuf::from("Roaming").join("Claude").join("logs");
-        let store = local.join("Claude").join("Logs");
-        let none = |_: &str| None;
-        assert_eq!(extra_desktop_logs(&usual, none, Some(local.clone())), vec![store.clone()]);
-        assert_eq!(extra_desktop_logs(&usual, none, None), Vec::<PathBuf>::new(), "not on Windows");
-        assert_eq!(
-            extra_desktop_logs(&store, none, Some(local.clone())),
-            Vec::<PathBuf>::new(),
-            "already the usual one"
-        );
-        for key in ["CC_SAME_USER_DATA", "CC_SAME_DESKTOP_LOG_DIR"] {
-            let var = |k: &str| (k == key).then(|| PathBuf::from("elsewhere"));
-            assert_eq!(extra_desktop_logs(&usual, var, Some(local.clone())), Vec::<PathBuf>::new(), "{key}");
-        }
+    fn windows_log_folders_follow_the_data_folder() {
+        let logs = |data: PathBuf| Paths::new(data, PathBuf::from("state")).desktop_logs;
+        let data = default_user_data();
+        let local = dirs::data_local_dir().unwrap().join("Claude").join("logs");
+        assert_eq!(logs(data.clone()), [data.join("logs"), local]);
+        let elsewhere = PathBuf::from(r"D:\elsewhere");
+        assert_eq!(logs(elsewhere.clone()), [elsewhere.join("logs")]);
     }
 }

@@ -65,7 +65,7 @@ impl Env {
 
     fn paths(&self) -> Paths {
         let mut p = Paths::new(self.user_data.clone(), self.state_dir.clone());
-        p.desktop_logs = self.logs.clone();
+        p.desktop_logs = vec![self.logs.clone()];
         p.projects = vec![self.projects.clone()];
         p.claude_settings = self.root.join("claude-settings.json");
         p.claude_json = self.root.join("claude.json");

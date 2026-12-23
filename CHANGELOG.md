@@ -3,6 +3,24 @@
 What changed in each version of CC Same. The app shows these notes after it updates, and under
 Settings › Updates.
 
+## Unreleased
+
+### Fixed
+
+- **Windows: CC Same went by an old Claude log.** Claude now writes its log to
+  `%LOCALAPPDATA%\Claude\logs` and leaves the earlier one in its data folder. CC Same still read
+  that one, so it could take an account from months ago for the one Claude has open, and leave that
+  account's copies behind for as long as Claude ran. It goes by the newest log now.
+- **Windows: background sync set up from inside Claude was gone after a restart.** What a Claude
+  Code session in Claude Desktop sets to start at login stays inside Claude's own app package.
+  `cc-same install` said that background sync was on, and Windows never started it again. `install`
+  and `uninstall` now stop there and say where to run them instead.
+- **A state file that could not be read was replaced with an empty one.** CC Same then no longer
+  knew what it had synced. It leaves the file alone now, writes nothing, and names the file.
+- **A crash in the middle of an account switch could lose a sign-in.** Each step is now noted
+  before it is made, so an interrupted switch can be undone.
+- **Security fixes** in the TLS library the app checks for updates with (rustls 0.23.46).
+
 ## 0.1.14 - 2026-11-23
 
 ### Fixed

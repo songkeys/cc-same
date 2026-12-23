@@ -442,9 +442,9 @@ mod tests {
             paths.claude_json = tmp.path().join(".claude.json");
             paths.claude_settings = tmp.path().join(".claude/settings.json");
             paths.projects = vec![tmp.path().join(".claude/projects")];
-            paths.desktop_logs = tmp.path().join("Logs");
+            paths.desktop_logs = vec![tmp.path().join("Logs")];
             fs::create_dir_all(&paths.user_data).unwrap();
-            fs::create_dir_all(&paths.desktop_logs).unwrap();
+            fs::create_dir_all(&paths.desktop_logs[0]).unwrap();
             let fake = FakeDesktop { running: Some(false), active: None };
             Mac { _tmp: tmp, ctx: Arc::new(Ctx::new(paths, Config::default(), fake, LogSink::Silent)) }
         }
@@ -514,7 +514,7 @@ mod tests {
         mac.signed_in(BOB);
         // Claude loaded Bob at 12:00:00; usage samples before that were Ada's.
         let line = "2026-09-30 12:00:00 [info] [LocalSessionManager] Initialization succeeded — accountId=";
-        fs::write(mac.ctx.paths.desktop_logs.join("main.log"), format!("{line}{BOB}, orgId={BOB_ORG}\n")).unwrap();
+        fs::write(mac.ctx.paths.desktop_logs[0].join("main.log"), format!("{line}{BOB}, orgId={BOB_ORG}\n")).unwrap();
         let loaded = desktop::last_init(&mac.ctx).unwrap().at.unwrap();
         let history = serde_json::json!({ "version": 2, "samples": [
             { "t": (loaded - 600.0) * 1000.0, "org": ADA_ORG, "u": { "fh": 90, "sd": 40 } },

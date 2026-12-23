@@ -57,10 +57,11 @@ Copying between folders that Desktop also writes would race it, except that Desk
 
 1. It works out which account Desktop has loaded, from the newest
    `[LocalSessionManager] Initialization succeeded — accountId=…, orgId=…` line in Desktop's
-   `main.log` (a Store build writes it to `%LOCALAPPDATA%\Claude\Logs`; CC Same reads the
-   newest log), and `lastKnownAccountUuid` in its `config.json`. If Desktop is running but
-   neither can be read, every index counts as loaded. What the app calls open is narrower: the
-   account in `lastKnownAccountUuid`, since the newest log line can predate the last sign-in.
+   `main.log` (on Windows in `%LOCALAPPDATA%\Claude\logs`, or in the data folder with an older
+   Desktop: the newest one counts), and `lastKnownAccountUuid` in its `config.json`. If Desktop
+   is running but neither can be read, every index counts as loaded. What the app calls open is
+   narrower: the account in `lastKnownAccountUuid`, since the newest log line can predate the
+   last sign-in.
 2. It never modifies an index Desktop has loaded. It copies that index's changes to all the
    others as they happen.
 3. After you switch accounts or quit, the index you left is caught up. A just-left account stays

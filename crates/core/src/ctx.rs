@@ -85,9 +85,8 @@ pub(crate) struct LogScan {
     pub found_at: u64,
     /// When that line was written (Unix seconds), from its timestamp.
     pub found_time: Option<f64>,
-    /// Which file was read: its creation time, where the system keeps one, and a hash of its
-    /// first bytes.
-    pub ident: Option<(Option<std::time::SystemTime>, u64)>,
+    /// How the file starts, which tells it from the next one to get its name.
+    pub head: Vec<u8>,
 }
 
 #[derive(Default)]

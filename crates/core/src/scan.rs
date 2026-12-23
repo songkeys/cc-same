@@ -336,7 +336,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let mut paths = Paths::new(tmp.path().join("Claude"), tmp.path().join("state"));
             paths.projects = vec![tmp.path().join("projects")];
-            paths.desktop_logs = tmp.path().join("logs");
+            paths.desktop_logs = vec![tmp.path().join("logs")];
             let fake = FakeDesktop { running: Some(false), active: None };
             Desk { _tmp: tmp, ctx: Ctx::new(paths, Config::default(), fake, LogSink::Silent) }
         }
