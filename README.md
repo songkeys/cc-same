@@ -93,7 +93,7 @@ cc-same retention      how long Claude Code keeps transcripts (--keep, --undo)
 cc-same accounts       your accounts, numbered, with their plan usage (--json)
 cc-same switch [<who>] switch Claude to an account, or the next one (--strategy best) (macOS, Linux)
 cc-same add            restart Claude signed out, to add an account (the current one is kept)
-cc-same remove <who>   take an account off the list, forgetting the sign-in kept for it
+cc-same remove <who>   remove an account: its sign-in and its sessions (--keep-sessions)
 cc-same alias <who> <name>, disable <who>, enable <who>, move <who> <number>
 cc-same config         --exclude <account-id>, --auto-join off, …
 ```

@@ -108,6 +108,9 @@ pub struct LastSync {
     pub deferred: u64,
 }
 
+/// In [`State::bases`], the key of what the last sync made of a collection file for everyone.
+pub const GROUP: &str = "__group__";
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct State {
@@ -116,7 +119,7 @@ pub struct State {
     pub baseline: Option<String>,
     /// surface -> partition keys that have been synced at least once.
     pub known: BTreeMap<String, Vec<String>>,
-    /// surface -> collection file -> member key (or `__group__`) -> value at the last sync.
+    /// surface -> collection file -> member key (or [`GROUP`]) -> value at the last sync.
     pub bases: BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>,
     pub last_snapshot_at: f64,
     pub last_sync: Option<LastSync>,
@@ -157,7 +160,30 @@ impl State {
         // Up to 0.1.9, local Cowork sessions could be synced too.
         state.known.retain(|surface, _| Surface::parse(surface).is_some());
         state.bases.retain(|surface, _| Surface::parse(surface).is_some());
+        state.forget_gone(paths);
         state
+    }
+
+    /// Forget the indexes whose folder is gone: the account was removed, here or by hand. A folder
+    /// that comes back is a new one. Held against what the old one had at the last sync, its empty
+    /// task list would read as every task deleted, and they would be deleted everywhere.
+    fn forget_gone(&mut self, paths: &Paths) {
+        for surface in Surface::ALL {
+            let root = paths.surface_root(surface);
+            if !root.is_dir() {
+                continue; // Claude's data folder itself is out of reach
+            }
+            let gone = |key: &String| {
+                fs::symlink_metadata(root.join(key)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            };
+            if let Some(keys) = self.known.get_mut(surface.as_str()) {
+                keys.retain(|key| !gone(key));
+            }
+            for members in self.bases.get_mut(surface.as_str()).into_iter().flat_map(|files| files.values_mut()) {
+                members.retain(|key, _| key == GROUP || !gone(key));
+            }
+            self.notified.retain(|key| !gone(key));
+        }
     }
 
     /// An error when `state.json` could not be read. Saving over it would forget which indexes were

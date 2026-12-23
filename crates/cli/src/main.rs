@@ -116,11 +116,14 @@ enum Cmd {
     /// Restart Claude signed out, to add an account; the current one is kept
     #[command(alias = "sign-in")]
     Add,
-    /// Take an account off the list and forget the sign-in kept for it (its sessions stay)
+    /// Forget the sign-in kept for an account and move its sessions to the trash
     #[command(alias = "forget")]
     Remove {
-        /// Its number, alias or email
+        /// Its number, alias or email, or the start of its ID
         account: String,
+        /// Only forget the sign-in and take it off the list
+        #[arg(long)]
+        keep_sessions: bool,
         #[arg(short, long)]
         yes: bool,
     },
@@ -249,7 +252,7 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Accounts { json } => accounts(&ctx, json),
         Cmd::Switch { account, strategy, json } => switch(&ctx, account.as_deref(), strategy.map(Into::into), json),
         Cmd::Add => add(&ctx),
-        Cmd::Remove { account, yes } => remove(&ctx, &account, yes),
+        Cmd::Remove { account, keep_sessions, yes } => remove(&ctx, &account, keep_sessions, yes),
         Cmd::Alias { account, name, unset } => alias(&ctx, account.as_deref(), name.as_deref(), unset),
         Cmd::Disable { account } => sit_out(&ctx, &account, true),
         Cmd::Enable { account } => sit_out(&ctx, &account, false),
@@ -522,9 +525,8 @@ fn known_accounts(ctx: &Ctx, roster: &Roster) -> BTreeMap<String, String> {
     known
 }
 
-/// The account `query` names in the list; an account only seen in Claude's session folders is
-/// named in the error, with how to add it.
-fn named(ctx: &Ctx, roster: &Roster, query: &str) -> Result<(String, String)> {
+/// The account `query` names, in the list or only seen in Claude's session folders.
+fn find_account(ctx: &Ctx, roster: &Roster, query: &str) -> Result<(String, String)> {
     match roster.find(query) {
         Ok(slot) => Ok((slot.account.clone(), slot.label())),
         Err(NotFound::Several(names)) => bail!("{query} could be {}", names.join(" or ")),
@@ -535,7 +537,7 @@ fn named(ctx: &Ctx, roster: &Roster, query: &str) -> Result<(String, String)> {
                 .filter(|(id, name)| name.eq_ignore_ascii_case(query) || (query.len() >= 4 && id.starts_with(query)))
                 .collect();
             match others.as_slice() {
-                [(_, name)] => bail!("{name} is not in the list yet: sign in to it once in Claude (`cc-same add`)"),
+                [one] => Ok(one.clone()),
                 [] => bail!("no account called {query} (see `cc-same accounts`)"),
                 _ => bail!(
                     "{query} could be {}",
@@ -544,6 +546,16 @@ fn named(ctx: &Ctx, roster: &Roster, query: &str) -> Result<(String, String)> {
             }
         }
     }
+}
+
+/// The account `query` names in the list; for one that is not in it yet, the error says how to
+/// add it.
+fn named(ctx: &Ctx, roster: &Roster, query: &str) -> Result<(String, String)> {
+    let (id, name) = find_account(ctx, roster, query)?;
+    if roster.slot(&id).is_none() {
+        bail!("{name} is not in the list yet: sign in to it once in Claude (`cc-same add`)");
+    }
+    Ok((id, name))
 }
 
 fn name_in(roster: &Roster, account: &str) -> String {
@@ -632,7 +644,10 @@ fn accounts(ctx: &Ctx, json: bool) -> Result<()> {
         .map(|(_, name)| name)
         .collect();
     if !others.is_empty() {
-        println!("\nAlso in your sessions: {} (sign in to them once in Claude to add them).", others.join(", "));
+        println!(
+            "\nAlso in your sessions: {} (sign in to one in Claude to add it, or `cc-same remove` it).",
+            others.join(", ")
+        );
     }
     Ok(())
 }
@@ -705,15 +720,37 @@ fn add(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-fn remove(ctx: &Ctx, query: &str, yes: bool) -> Result<()> {
+fn remove(ctx: &Ctx, query: &str, keep_sessions: bool, yes: bool) -> Result<()> {
     let roster = accounts::observe(ctx);
-    let (id, name) = named(ctx, &roster, query)?;
-    println!("Remove {name} from the list? The sign-in kept for it is forgotten; its sessions stay.");
-    if !yes && !confirm("Remove it?") {
+    let (id, name) = if keep_sessions { named(ctx, &roster, query)? } else { find_account(ctx, &roster, query)? };
+    let logins = logins::list(ctx);
+    if logins.signed_in.as_ref() == Some(&id) {
+        return Err(accounts::Refused::SignedIn.into());
+    }
+    let states: Vec<_> = scan::discover(ctx, Surface::Code).iter().map(|p| scan::scan_partition(ctx, p)).collect();
+    let has_sessions = states.iter().any(|s| s.part.acct == id);
+    if logins.saved(&id).is_some() {
+        println!("The sign-in kept for {name} is forgotten.");
+    }
+    if has_sessions && keep_sessions {
+        println!("Its sessions stay.");
+    } else if has_sessions {
+        println!(
+            "Its sessions go to the trash for {} days; other accounts keep their copies.",
+            ctx.config().trash_days
+        );
+        if let Some(only) = scan::only_in(&states).get(&id) {
+            println!("Only this account has {only} of them.");
+        }
+    }
+    if !yes && !confirm(&format!("Remove {name}?")) {
         return Ok(());
     }
-    accounts::remove(ctx, &id)?;
+    let trashed = accounts::remove(ctx, &id, !keep_sessions)?;
     println!("Removed {name}. Sign in to it in Claude to add it again.");
+    if let Some(folder) = trashed {
+        println!("Its sessions are in {}", folder.display());
+    }
     Ok(())
 }
 

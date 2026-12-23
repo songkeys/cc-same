@@ -36,6 +36,8 @@ pub struct SurfaceView {
     pub partitions: Vec<PartitionView>,
     /// Live sessions across all included partitions.
     pub union: usize,
+    /// How many sessions each account has that no other account has a copy of.
+    pub only_in: BTreeMap<String, usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -212,7 +214,8 @@ pub fn overview(ctx: &Ctx) -> Overview {
                 warnings.push(Warning::MissingTranscripts { missing, total: sessions.len() });
             }
         }
-        surfaces.push(SurfaceView { surface, partitions: views, union: union.len() });
+        let only_in = scan::only_in(&states);
+        surfaces.push(SurfaceView { surface, partitions: views, union: union.len(), only_in });
     }
     let retention = crate::retention::read(&ctx.paths);
     if let (true, Some(days), Some(limited_by)) = (retention.is_short(), retention.desktop_days, retention.limited_by) {

@@ -72,24 +72,22 @@ impl Look {
 }
 
 /// A brand-new account has no index folder until its first session is saved. Desktop's log
-/// already names its account and org, so create the folder and let first-join seeding fill it.
-pub fn ensure_active_partition(ctx: &Ctx, app: &crate::model::AppState, state: &State) {
+/// already names its organization, so create the folder and let first-join seeding fill it. Only
+/// for the account that is open: the newest line in the log can still be about one that was left,
+/// and removed since.
+pub fn ensure_active_partition(ctx: &Ctx, app: &AppState, state: &State) {
+    let (Some(acct), Some(org)) = (&app.open_account, &app.open_org) else { return };
     let cfg = ctx.config();
-    if !app.running || !cfg.auto_join_new || state.known(Surface::Code).is_empty() {
+    if !cfg.auto_join_new || cfg.is_excluded(acct, org) || state.known(Surface::Code).is_empty() {
         return;
     }
-    for (acct, org) in &app.pairs {
-        if cfg.is_excluded(acct, org) {
-            continue;
-        }
-        let path = ctx.paths.surface_root(Surface::Code).join(acct).join(org);
-        if fs::symlink_metadata(&path).is_ok() {
-            continue;
-        }
-        match fsx::ensure_real_dir(&path, &ctx.paths.user_data) {
-            Ok(()) => ctx.log(format!("created index folder for new account {}/{}", &acct[..8], &org[..8])),
-            Err(e) => ctx.log(format!("cannot create index folder {}: {e}", path.display())),
-        }
+    let path = ctx.paths.surface_root(Surface::Code).join(acct).join(org);
+    if fs::symlink_metadata(&path).is_ok() {
+        return;
+    }
+    match fsx::ensure_real_dir(&path, &ctx.paths.user_data) {
+        Ok(()) => ctx.log(format!("created index folder for new account {}/{}", &acct[..8], &org[..8])),
+        Err(e) => ctx.log(format!("cannot create index folder {}: {e}", path.display())),
     }
 }
 

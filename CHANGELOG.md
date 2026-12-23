@@ -10,6 +10,17 @@ Settings › Updates.
 - **Organizations of one login stay in step while Claude is open.** Claude shows one organization at
   a time, but CC Same took every organization of the login for open, and caught them up only once you
   switched accounts or quit Claude. Now only the one Claude shows waits.
+- **Removing an account can remove its sessions, too.** The question before it has a box for that,
+  ticked at first. The sessions go to CC Same's trash for 30 days, the other accounts keep their
+  copies, and you see how many sessions only this account has. Untick it to only forget the
+  sign-in. Accounts that Claude was never seen signed in to can be removed as well. On the command
+  line: `cc-same remove`, with `--keep-sessions` to leave them.
+
+### Fixed
+
+- **Scheduled tasks could disappear from every account.** When an account's session folder had been
+  deleted and Claude signed in to it again, it began with an empty task list, and CC Same took that
+  for deleted tasks. Such an account starts over now, like a new one.
 
 ## 0.1.15 - 2026-12-23
 
