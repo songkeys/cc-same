@@ -2,8 +2,8 @@
 
 ## Where Claude Desktop keeps your sessions
 
-Claude Desktop (macOS and Windows; unofficial builds on Linux) keeps one index of local Code
-sessions per **account and organization**:
+Claude Desktop (macOS, Windows and, in beta, Linux) keeps one index of local Code sessions per
+**account and organization**:
 
 ```
 <Claude data>/claude-code-sessions/<account-id>/<org-id>/

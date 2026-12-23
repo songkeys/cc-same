@@ -548,8 +548,8 @@ mod process {
 
     #[cfg(target_os = "linux")]
     pub fn desktop_running() -> Option<bool> {
-        // Linux builds are unofficial (e.g. claude-desktop-debian): an Electron process whose
-        // executable or command line names claude-desktop. The Claude Code CLI ("claude") is
+        // The official package runs as `claude-desktop`. Community builds run as `Claude`, or as
+        // Electron with claude-desktop on its command line. The Claude Code CLI (`claude`) is
         // deliberately not matched.
         let entries = std::fs::read_dir("/proc").ok()?;
         for e in entries.flatten() {

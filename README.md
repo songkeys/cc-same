@@ -27,8 +27,8 @@ Switch accounts and the sidebar is empty, even though every conversation is stil
 `~/.claude/projects`. CC Same keeps every account's list in step: sessions, titles, archive
 state, deletions, scheduled tasks and task suggestions. Whichever account you sign in to looks the same.
 
-It works on **macOS**, **Windows** and **Linux** (unofficial Linux builds of Claude Desktop), and
-comes as a small desktop app and a command-line tool. Both share one engine.
+It works on **macOS**, **Windows** and **Linux**, and comes as a small desktop app and a
+command-line tool. Both share one engine.
 
 ## The app
 
