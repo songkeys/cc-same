@@ -5,15 +5,21 @@ use crate::config::State;
 use crate::ctx::Ctx;
 use crate::desktop;
 use crate::fsx;
-use crate::model::Surface;
+use crate::model::{AppState, Partition, Surface};
 use crate::notify::notify;
 use crate::scan;
 use crate::service::Heartbeat;
-use std::collections::hash_map::DefaultHasher;
+use std::collections::BTreeMap;
 use std::fs;
-use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
+
+/// How long to go without a sync when nothing seems to have changed.
+const FULL_EVERY: Duration = Duration::from_secs(5 * 60);
+/// How soon to try again after a sync that had errors.
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct WatchOptions {
@@ -28,38 +34,41 @@ impl Default for WatchOptions {
     }
 }
 
-/// Cheap change detector: index folder listings with mtimes and sizes, Desktop's
-/// `config.json`, and whether Desktop runs. Desktop's log is left out: it grows constantly.
-pub fn fingerprint(ctx: &Ctx, running: bool) -> u64 {
-    let mut h = DefaultHasher::new();
-    running.hash(&mut h);
-    if let Ok(md) = fs::metadata(ctx.paths.desktop_config()) {
-        fsx::mtime_ns(&md).hash(&mut h);
-    }
-    for surface in Surface::ALL {
-        for p in scan::discover(ctx, surface) {
-            p.path.hash(&mut h);
-            p.is_link.hash(&mut h);
-            let Ok(rd) = fs::read_dir(&p.path) else { continue };
-            let mut entries: Vec<(String, i128, u64)> = rd
-                .flatten()
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    if name.starts_with(fsx::TMP_PREFIX) {
-                        return None;
-                    }
-                    let md = fs::symlink_metadata(e.path()).ok()?;
-                    Some((name, fsx::mtime_ns(&md), md.len()))
-                })
-                .collect();
-            entries.sort();
-            entries.hash(&mut h);
-            if let Ok(md) = fs::symlink_metadata(p.path.join("backlog").join("tasks.json")) {
-                (fsx::mtime_ns(&md), md.len()).hash(&mut h);
-            }
+/// Time and size of a file or folder, when it is there.
+type Stamp = Option<(i128, u64)>;
+
+/// What decides a sync, read cheaply enough to do every other second: what Desktop is doing, our
+/// settings, and the stamps of each index folder and of the collection files in it. The folder's
+/// own time tells of all its sessions, however many: Desktop saves one through a temporary file
+/// beside it, and a file that comes or goes changes the time of its folder.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Look {
+    app: AppState,
+    settings: Stamp,
+    folders: BTreeMap<Partition, Vec<Stamp>>,
+}
+
+impl Look {
+    pub fn take(ctx: &Ctx) -> Look {
+        let stamp = |path: &Path| fs::symlink_metadata(path).ok().map(|md| (fsx::mtime_ns(&md), md.len()));
+        let folder = |p: Partition| {
+            let files = p.surface.collections().iter().map(|rel| stamp(&p.path.join(rel)));
+            let stamps = std::iter::once(stamp(&p.path)).chain(files).collect();
+            (p, stamps)
+        };
+        Look {
+            app: desktop::detect(ctx),
+            settings: stamp(&ctx.paths.config_file()),
+            folders: Surface::ALL.into_iter().flat_map(|s| scan::discover(ctx, s)).map(folder).collect(),
         }
     }
-    h.finish()
+
+    /// Take the folders Desktop has not loaded as they are `now`, after a sync: what changed there
+    /// is our own writing. A loaded one stays as it was before, so that a change Desktop made
+    /// meanwhile still brings on the next sync.
+    fn absorb(&mut self, now: Look) {
+        self.folders.extend(now.folders.into_iter().filter(|(p, _)| !self.app.loaded(p)));
+    }
 }
 
 /// A brand-new account has no index folder until its first session is saved. Desktop's log
@@ -107,41 +116,30 @@ pub fn run_agent(args: impl IntoIterator<Item = std::ffi::OsString>) {
     run(&ctx, &WatchOptions::default(), &AtomicBool::new(false));
 }
 
-fn sleep_while(stop: &AtomicBool, total: Duration) {
-    let deadline = Instant::now() + total;
-    while !stop.load(Ordering::Relaxed) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())));
-    }
-}
-
 /// Run until `stop` is set (or forever). Errors are logged and the loop keeps going.
 pub fn run(ctx: &Ctx, opts: &WatchOptions, stop: &AtomicBool) {
     ctx.log(format!("watch started (pid {}, v{})", std::process::id(), crate::VERSION));
-    let full_every = Duration::from_secs(60); // also picks up accounts leaving the grace period
     let started = fsx::now_secs();
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut last_fp: Option<u64> = None;
-    let mut last_full: Option<Instant> = None;
-    let mut last_running: Option<bool> = None;
+    // What the last sync started from, and when the next one is due even if nothing changes.
+    let mut seen: Option<Look> = None;
+    let mut due = Instant::now();
     let mut passes = 0u64;
     // The heartbeat has a thread of its own, from the start: a long first sync must not make a
-    // working agent look dead to the app.
-    let done = AtomicBool::new(false);
+    // working agent look dead to the app. It stops when the loop below lets go of `beating`.
+    let (beating, stopped) = mpsc::channel::<()>();
     std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !stop.load(Ordering::Relaxed) && !done.load(Ordering::Relaxed) {
-                Heartbeat {
-                    pid: std::process::id(),
-                    version: crate::VERSION.into(),
-                    exe: exe.clone(),
-                    started_at: started,
-                    heartbeat_at: fsx::now_secs(),
-                }
-                .write(&ctx.paths);
-                let next = Instant::now() + Duration::from_secs(15);
-                while Instant::now() < next && !stop.load(Ordering::Relaxed) && !done.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
+        scope.spawn(move || loop {
+            Heartbeat {
+                pid: std::process::id(),
+                version: crate::VERSION.into(),
+                exe: exe.clone(),
+                started_at: started,
+                heartbeat_at: fsx::now_secs(),
+            }
+            .write(&ctx.paths);
+            if stopped.recv_timeout(Duration::from_secs(15)) != Err(RecvTimeoutError::Timeout) {
+                break;
             }
         });
         while !stop.load(Ordering::Relaxed) {
@@ -149,28 +147,26 @@ pub fn run(ctx: &Ctx, opts: &WatchOptions, stop: &AtomicBool) {
             if let Err(e) = ctx.reload_config() {
                 ctx.debug(format!("config: {e}"));
             }
-            let running = desktop::is_running(ctx);
-            let mut fp = fingerprint(ctx, running);
-            let quit_edge = last_running == Some(true) && !running;
-            if last_fp != Some(fp) || last_full.is_none_or(|t| t.elapsed() > full_every) {
-                if !quit_edge && last_fp.is_some() {
+            let mut look = Look::take(ctx);
+            if seen.as_ref() != Some(&look) || Instant::now() >= due {
+                let was_running = seen.as_ref().map(|s| s.app.running);
+                let quit = was_running == Some(true) && !look.app.running;
+                if seen.is_some() && !quit {
                     // Let Desktop finish a burst of writes before copying anything.
                     let deadline = Instant::now() + Duration::from_secs(6);
                     while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
-                        sleep_while(stop, Duration::from_millis(800));
-                        let next = fingerprint(ctx, running);
-                        if next == fp {
+                        std::thread::sleep(Duration::from_millis(800));
+                        let next = Look::take(ctx);
+                        if next == look {
                             break;
                         }
-                        fp = next;
+                        look = next;
                     }
                 }
-                let state = State::load(&ctx.paths);
-                let app = desktop::detect(ctx);
-                ensure_active_partition(ctx, &app, &state);
+                ensure_active_partition(ctx, &look.app, &State::load(&ctx.paths));
                 // An account Claude signs in to joins the list even with no window open.
                 crate::accounts::observe(ctx);
-                match apply::run_sync(ctx, "watch") {
+                let clean = match apply::run_sync(ctx, "watch") {
                     Ok((_, out)) => {
                         if out.applied_total() > 0 || !out.errors.is_empty() {
                             let kinds: Vec<String> = out.applied.iter().map(|(k, n)| format!("{k:?} {n}")).collect();
@@ -192,23 +188,77 @@ pub fn run(ctx: &Ctx, opts: &WatchOptions, stop: &AtomicBool) {
                                 let _ = st.save(&ctx.paths);
                             }
                         }
+                        out.errors.is_empty()
                     }
-                    Err(e) => ctx.log(format!("watch: {e:#}")),
+                    Err(e) => {
+                        ctx.log(format!("watch: {e:#}"));
+                        false
+                    }
+                };
+                due = Instant::now() + if clean { FULL_EVERY } else { RETRY_AFTER };
+                look.absorb(Look::take(ctx));
+                if was_running.is_some_and(|was| was != look.app.running) {
+                    ctx.log(if look.app.running { "Claude started" } else { "Claude quit" });
                 }
-                // Remember what this pass started from, not what it left: a change made while it
-                // ran must trigger the next pass. Our own writes do too, and that pass finds nothing.
-                last_fp = Some(fp);
-                last_full = Some(Instant::now());
+                seen = Some(look);
             }
-            if last_running.is_some_and(|r| r != running) {
-                ctx.log(if running { "Claude started" } else { "Claude quit" });
-            }
-            last_running = Some(running);
             if opts.iterations.is_some_and(|max| passes >= max) {
                 break;
             }
-            sleep_while(stop, opts.interval);
+            // With Claude closed nothing is in a hurry, and most of a look goes into telling whether
+            // it runs, by the list of all processes.
+            let open = seen.as_ref().is_some_and(|s| s.app.running);
+            std::thread::sleep(opts.interval * if open { 1 } else { 5 });
         }
-        done.store(true, Ordering::Relaxed);
+        drop(beating);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, FakeDesktop, LogSink, Paths};
+
+    const OPEN: &str = "aaaaaaaa-0000-4000-8000-000000000001/0a0a0a0a-0000-4000-8000-000000000001";
+    const OTHER: &str = "bbbbbbbb-0000-4000-8000-000000000002/0b0b0b0b-0000-4000-8000-000000000002";
+
+    #[test]
+    fn what_claude_changes_shows_and_what_we_write_does_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut paths = Paths::new(tmp.path().join("Claude"), tmp.path().join("state"));
+        paths.desktop_logs = vec![tmp.path().join("logs")];
+        let sessions = paths.surface_root(Surface::Code);
+        let fake = FakeDesktop { running: Some(true), active: Some(vec![OPEN.into()]) };
+        let ctx = Ctx::new(paths, Config::default(), fake, LogSink::Silent);
+        let save = |account: &str, file: &str| {
+            std::thread::sleep(Duration::from_millis(20)); // some file systems keep coarse times
+            let path = sessions.join(account).join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path.with_extension("tmp"), "{}").unwrap();
+            fs::rename(path.with_extension("tmp"), path).unwrap();
+        };
+        for account in [OPEN, OTHER] {
+            save(account, "local_chat.json");
+            save(account, "scheduled-tasks.json");
+        }
+        let start = Look::take(&ctx);
+        assert_eq!(Look::take(&ctx), start);
+
+        // A sync copies a session to the account Claude does not have open: that is no news.
+        let mut seen = start.clone();
+        save(OTHER, "local_chat.json");
+        assert_ne!(Look::take(&ctx), seen);
+        seen.absorb(Look::take(&ctx));
+        assert_eq!(Look::take(&ctx), seen);
+
+        // Claude saves the session again while a sync runs: the next look still shows it.
+        save(OPEN, "local_chat.json");
+        seen.absorb(Look::take(&ctx));
+        assert_ne!(Look::take(&ctx), seen);
+
+        // A task list written as it is, without a new file in the folder, shows as well.
+        let seen = Look::take(&ctx);
+        fs::write(sessions.join(OPEN).join("scheduled-tasks.json"), r#"{"scheduledTasks":[]}"#).unwrap();
+        assert_ne!(Look::take(&ctx), seen);
+    }
 }

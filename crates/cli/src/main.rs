@@ -55,7 +55,7 @@ enum Cmd {
     },
     /// Keep syncing (the background agent runs this)
     Watch {
-        /// Seconds between checks
+        /// Seconds between checks (five times as many while Claude is closed)
         #[arg(long, default_value_t = 2.0)]
         interval: f64,
         #[arg(long, hide = true)]

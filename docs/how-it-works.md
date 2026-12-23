@@ -147,9 +147,13 @@ start again. `cc-same install` and `uninstall` say so and change nothing.
 
 The agent:
 
-- polls a cheap fingerprint of the index folders and Desktop's `config.json` every 2 seconds;
-- waits up to 6 seconds for a burst of writes to settle, then syncs;
-- runs a full pass every minute anyway;
+- looks every 2 seconds, or every 10 while Claude is closed, at which account Claude has loaded and
+  at the modification times of the index folders, the collection files in them and CC Same's
+  settings. A folder's time tells of all its sessions, because Claude saves each through a
+  temporary file beside it, so the files themselves need no look;
+- when something changed, waits up to 6 seconds for a burst of writes to settle, then syncs. What
+  it writes itself does not count as a change;
+- syncs every 5 minutes anyway, and a minute after a sync that had errors;
 - writes a heartbeat to `<state>/agent.json` every 15 seconds, which the app reads.
 
 On macOS the LaunchAgent names the app it belongs to (`AssociatedBundleIdentifiers`), so System
