@@ -99,9 +99,12 @@ impl Env {
         for (k, v) in fields.as_object().unwrap() {
             data[k] = v.clone();
         }
+        // The way Desktop saves: through a temporary file, renamed into place.
         let path = self.code(p).join(format!("local_{u}.json"));
-        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
-        set_mtime(&path, mtime_ms);
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, serde_json::to_vec(&data).unwrap()).unwrap();
+        set_mtime(&tmp, mtime_ms);
+        fs::rename(&tmp, &path).unwrap();
         path
     }
 
@@ -130,6 +133,7 @@ impl Env {
     fn sync_with(&self, ctx: &Ctx) -> cc_same_core::apply::Outcome {
         let (_, out) = run_sync(ctx, "test").unwrap();
         assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert!(self.plan(ctx).is_empty(), "a sync leaves nothing for the next one");
         out
     }
 
@@ -771,7 +775,9 @@ fn switching_accounts_while_claude_runs() {
     e.record(A, &x, 100_000, json!({"title": "v1"}));
     e.code(B);
     let paths = e.paths();
-    let config = Config { switch_grace_seconds: 0.0, notify: false, ..Config::default() };
+    // Long enough that the account left at step 2 is still read-only when the agent notices the
+    // changes there: they have to follow by themselves once the grace period is over.
+    let config = Config { switch_grace_seconds: 3.0, notify: false, ..Config::default() };
     let ctx =
         Arc::new(Ctx::new(paths, config.clone(), FakeDesktop { running: Some(true), active: None }, LogSink::Silent));
     config.save(&ctx.paths).unwrap();

@@ -80,7 +80,7 @@ impl fmt::Display for Surface {
 }
 
 /// One `<surface>/<account>/<org>` index folder.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Partition {
     pub surface: Surface,
     pub acct: String,
@@ -123,13 +123,12 @@ impl Record {
     }
 }
 
-/// A `deleted_<id>` marker. Desktop writes one for the session id and one per transcript id.
+/// A `deleted_<id>` marker. Desktop writes one for the session id and one per transcript id. What
+/// it says is read only where it matters ([`crate::scan::read_tomb`]): they pile up over time,
+/// and nearly all are in every account already, their sessions long gone.
 #[derive(Clone, Debug)]
 pub struct Tomb {
-    pub id: String,
     pub path: PathBuf,
-    pub ts_ms: i128,
-    pub raw: Arc<Vec<u8>>,
     pub mtime_ns: i128,
 }
 
@@ -266,7 +265,7 @@ impl Plan {
 }
 
 /// What Claude Desktop is doing right now, as far as we can tell.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct AppState {
     pub running: bool,
     /// Accounts Desktop may have loaded (conservative: includes a just-left account).

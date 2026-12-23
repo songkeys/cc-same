@@ -260,16 +260,24 @@ impl Store {
     }
 
     /// Re-read when Claude's session folders, Claude itself, our state or the agent change,
-    /// and at least every 12 seconds.
+    /// and at least every 12 seconds. With no window open, looking every 6 seconds and re-reading
+    /// once a minute keeps the tray right.
     fn watch_for_changes(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let mut ticks = 0u32;
             loop {
                 cx.background_executor().timer(Duration::from_millis(1500)).await;
                 ticks += 1;
-                let Ok((ctx, last)) = this.update(cx, |this, _| (this.ctx.clone(), this.fingerprint)) else { break };
+                let Ok((ctx, last, open)) =
+                    this.update(cx, |this, cx| (this.ctx.clone(), this.fingerprint, !cx.windows().is_empty()))
+                else {
+                    break;
+                };
+                if !open && !ticks.is_multiple_of(4) {
+                    continue;
+                }
                 let fp = cx.background_executor().spawn(async move { fingerprint(&ctx) }).await;
-                if fp != last || ticks.is_multiple_of(8) {
+                if fp != last || ticks.is_multiple_of(if open { 8 } else { 40 }) {
                     let alive = this.update(cx, |this, cx| {
                         this.fingerprint = fp;
                         this.refresh(cx);
@@ -868,15 +876,11 @@ fn agent_outdated(program: &[String], bin: &Path) -> bool {
 /// included).
 fn fingerprint(ctx: &Ctx) -> u64 {
     let mut h = DefaultHasher::new();
-    watch::fingerprint(ctx, desktop::is_running(ctx)).hash(&mut h);
     let paths = &ctx.paths;
-    let files = [
-        paths.state_file(),
-        paths.heartbeat_file(),
-        paths.config_file(),
-        paths.claude_settings.clone(),
-        paths.roster_file(),
-    ];
+    // Which agent is there, not each beat of it.
+    let agent = service::Heartbeat::read(paths).filter(|b| b.is_fresh()).map(|b| (b.pid, b.version));
+    (watch::Look::take(ctx), agent).hash(&mut h);
+    let files = [paths.state_file(), paths.claude_settings.clone(), paths.roster_file()];
     for p in files {
         if let Ok(md) = std::fs::metadata(&p) {
             fsx::mtime_ns(&md).hash(&mut h);

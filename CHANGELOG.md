@@ -7,6 +7,11 @@ Settings › Updates.
 
 ### Fixed
 
+- **The background agent used the CPU with nothing to do.** It read the time of every session file
+  every 2 seconds and compared all of them once a minute: up to 6% of a core on a Mac and 28% on a
+  Windows PC, more with more sessions. It now goes by the times of the folders, and looks less often
+  while Claude is closed: under 1% in the same tests. The app looks less often, too, while only its
+  tray icon is there.
 - **Windows: CC Same went by an old Claude log.** Claude now writes its log to
   `%LOCALAPPDATA%\Claude\logs` and leaves the earlier one in its data folder. CC Same still read
   that one, so it could take an account from months ago for the one Claude has open, and leave that

@@ -120,15 +120,16 @@ fn forget_missing(ctx: &Ctx, ps: &PartState) {
     });
 }
 
-fn load_tomb(path: &Path, id: &str, md: &fs::Metadata) -> Tomb {
-    let raw = fsx::read_limited(path, 64).unwrap_or_default();
+/// When the session was deleted, as the marker says (ms), and the marker's bytes.
+pub fn read_tomb(tomb: &Tomb) -> (i128, Vec<u8>) {
+    let raw = fsx::read_limited(&tomb.path, 64).unwrap_or_default();
     let text = String::from_utf8_lossy(&raw).trim().to_string();
     let ts_ms = match text.parse::<i128>() {
         Ok(ts) if !text.is_empty() && text.len() <= 16 && text.bytes().all(|b| b.is_ascii_digit()) => ts,
-        _ => fsx::mtime_ns(md).div_euclid(1_000_000),
+        _ => tomb.mtime_ns.div_euclid(1_000_000),
     };
     let raw = if raw.is_empty() { ts_ms.to_string().into_bytes() } else { raw };
-    Tomb { id: id.to_string(), path: path.to_path_buf(), ts_ms, raw: Arc::new(raw), mtime_ns: fsx::mtime_ns(md) }
+    (ts_ms, raw)
 }
 
 fn detect_indent(raw: &[u8]) -> Option<usize> {
@@ -189,7 +190,9 @@ fn read_partition(ctx: &Ctx, p: &Partition) -> PartState {
     let now = std::time::SystemTime::now();
     for e in entries {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Ok(md) = fs::symlink_metadata(e.path()) else { continue };
+        // The entry's own metadata: on Windows it comes with the listing, where asking for each
+        // path opens the file.
+        let Ok(md) = e.metadata() else { continue };
         if name.starts_with(fsx::TMP_PREFIX) {
             if md
                 .modified()
@@ -211,7 +214,7 @@ fn read_partition(ctx: &Ctx, p: &Partition) -> PartState {
         }
         if let Some(id) = name.strip_prefix("deleted_").filter(|i| is_marker_id(i)) {
             if md.is_file() {
-                ps.tombs.insert(id.to_string(), load_tomb(&e.path(), id, &md));
+                ps.tombs.insert(id.to_string(), Tomb { path: e.path(), mtime_ns: fsx::mtime_ns(&md) });
                 continue;
             }
         }
