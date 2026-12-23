@@ -20,6 +20,8 @@ Settings › Updates.
   Code session in Claude Desktop sets to start at login stays inside Claude's own app package.
   `cc-same install` said that background sync was on, and Windows never started it again. `install`
   and `uninstall` now stop there and say where to run them instead.
+- **Windows: a script that ran `cc-same install` could wait forever.** The background agent held on
+  to the pipe the script reads the output from, for as long as it ran. It no longer gets that pipe.
 - **A state file that could not be read was replaced with an empty one.** CC Same then no longer
   knew what it had synced. It leaves the file alone now, writes nothing, and names the file.
 - **A crash in the middle of an account switch could lose a sign-in.** Each step is now noted
