@@ -232,11 +232,11 @@ signing out and in again loses it.
 
 CC Same switches without signing out (macOS for now):
 
-1. It asks Claude to quit, the way the Dock does (SIGTERM, so no "control Claude" permission is
-   needed), waits for it and its helpers to exit and for its updater to finish, and takes the
-   sync lock. The other programs in Claude's app don't count: its crash reporter, for one, can
-   keep running after Claude quits. With work in progress, Claude asks first ("Claude is still
-   working"); CC Same reads the answer from Claude's `main.log`
+1. It asks Claude to quit, the way the Dock does (through AppKit, which needs no "control Claude"
+   permission; on a signal Claude quits without its question), waits for it and its helpers to
+   exit and for its updater to finish, and takes the sync lock. The other programs in Claude's app
+   don't count: its crash reporter, for one, can keep running after Claude quits. With work in
+   progress, Claude asks first ("Claude is still working"); CC Same reads the answer in `main.log`
    (`vetoed by before-quit interceptor`, then `[updater-guard] restart deferred` for Wait for
    Claude). While Claude asks, CC Same says so and can stop waiting (Cancel in Claude leaves no
    trace to read; after ten minutes it gives up anyway); when the answer is to wait, it waits as
