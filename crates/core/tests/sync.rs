@@ -761,7 +761,13 @@ fn the_open_account_is_the_one_signed_in_to() {
     assert_eq!((app.open_account.as_deref(), app.open_org.as_deref()), (Some(B.0), None));
     assert!(app.showing(&list(B)) && app.showing(&list((B.0, A.1))) && !app.showing(&list(A)));
     assert!(app.loaded(&list(A)) && app.loaded(&list(B)));
+    // Claude waits on its sign-in page, as after `cc-same add`: nothing is open.
+    fs::write(e.user_data.join("config.json"), "{}").unwrap();
+    let app = desktop::detect(&running(true));
+    assert_eq!((&app.open_account, &app.open_org), (&None, &None));
+    assert!(app.loaded(&list(A)));
     // Closed: nothing is open.
+    activate(&e, A);
     let app = desktop::detect(&running(false));
     assert_eq!((app.open_account, app.open_org), (None, None));
 }
@@ -802,7 +808,8 @@ fn an_organization_that_is_not_open_is_kept_in_step() {
 }
 
 /// Claude was closed when it was switched from B to A, and B was removed. When Claude opens, the
-/// newest line in its log is still about B: that does not bring B's folder back.
+/// newest line in its log is still about B: that does not bring B's folder back. Nor does it when
+/// Claude opens on its sign-in page.
 #[test]
 fn a_removed_account_is_not_brought_back_by_an_old_log_line() {
     let e = Env::new();
@@ -820,6 +827,9 @@ fn a_removed_account_is_not_brought_back_by_an_old_log_line() {
         LogSink::Silent,
     );
     let create = || watch::ensure_active_partition(&opened, &desktop::detect(&opened), &State::load(&opened.paths));
+    create();
+    assert!(!sessions.join(B.0).exists());
+    fs::write(e.user_data.join("config.json"), "{}").unwrap();
     create();
     assert!(!sessions.join(B.0).exists());
     // One that is signed in to gets its folder.
@@ -856,7 +866,6 @@ fn a_line_far_back_in_the_log_still_counts() {
     );
     let app = desktop::detect(&ctx);
     assert_eq!(app.pairs.iter().collect::<Vec<_>>(), [&(A.0.to_string(), A.1.to_string())]);
-    assert_eq!(app.open_account.as_deref(), Some(A.0));
 }
 
 /// Claude runs the whole time; the active account is read the real way, from its config.json

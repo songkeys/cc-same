@@ -21,6 +21,8 @@ Settings › Updates.
 - **Scheduled tasks could disappear from every account.** When an account's session folder had been
   deleted and Claude signed in to it again, it began with an empty task list, and CC Same took that
   for deleted tasks. Such an account starts over now, like a new one.
+- **The last account showed as open while Claude waited for a sign-in.** After Sign In to Another
+  Account…, its row still said "Open in Claude". Now it has its Switch button.
 
 ## 0.1.15 - 2026-12-23
 
