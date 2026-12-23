@@ -1,6 +1,6 @@
 //! Deciding what a sync would do. Reads only.
 
-use crate::config::State;
+use crate::config::{State, GROUP};
 use crate::ctx::Ctx;
 use crate::desktop;
 use crate::merge::{merge_collection, trivially_empty};
@@ -314,10 +314,10 @@ fn plan_collections(pl: &mut Planner<'_>, members: &[&PartState], bases: &BTreeM
         have.sort_by(|a, b| (b.1.mtime_ns, members[b.0].part.key()).cmp(&(a.1.mtime_ns, members[a.0].part.key())));
         let inputs: Vec<(&Map<String, Value>, Option<&Value>)> =
             have.iter().map(|(i, c)| (c.data.as_ref().unwrap(), rb.get(&members[*i].part.key()))).collect();
-        let result = merge_collection(&inputs, rb.get("__group__"));
+        let result = merge_collection(&inputs, rb.get(GROUP));
         let payload = Arc::new(dumps_like(&result, have[0].1.indent));
         let mut new_rb = rb.clone();
-        new_rb.insert("__group__".into(), Value::Object(result.clone()));
+        new_rb.insert(GROUP.into(), Value::Object(result.clone()));
         for s in members {
             let key = s.part.key();
             match s.collections.get(rel) {

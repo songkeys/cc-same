@@ -587,6 +587,8 @@ mod tests {
             sits_out: false,
             usage: None,
             has_lists: true,
+            only_here: 0,
+            removable: true,
         }
     }
 

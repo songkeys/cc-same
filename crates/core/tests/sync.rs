@@ -5,7 +5,7 @@ use cc_same_core::apply::{apply_plan, run_sync};
 use cc_same_core::plan::build_plan;
 use cc_same_core::watch::{self, WatchOptions};
 use cc_same_core::{
-    desktop, fsx, scan, snapshot, Config, Ctx, FakeDesktop, LogSink, Partition, Paths, Plan, State, Surface,
+    accounts, desktop, fsx, scan, snapshot, Config, Ctx, FakeDesktop, LogSink, Partition, Paths, Plan, State, Surface,
 };
 use serde_json::{json, Value};
 use std::fs;
@@ -562,6 +562,35 @@ fn collection_three_way_merge() {
     assert!(e.plan(&e.ctx()).is_empty());
 }
 
+/// An account whose folder went away, removed here or by hand, starts over when it comes back.
+/// Claude gives it an empty task list then, which deletes nothing anywhere.
+#[test]
+fn an_account_that_comes_back_starts_over() {
+    for by_hand in [false, true] {
+        let e = Env::new();
+        let x = uid();
+        e.record(A, &x, 100_000, json!({"title": "x"}));
+        e.tasks(A, &["t1", "t2"], 100_000);
+        e.tasks(B, &["t1"], 100_000);
+        e.code(C);
+        e.sync();
+        assert!(e.exists(B, &format!("local_{x}.json")));
+        if by_hand {
+            fs::remove_dir_all(e.code(B).parent().unwrap()).unwrap();
+            e.sync(); // the background agent notices
+        } else {
+            accounts::remove(&e.ctx(), B.0, true).unwrap();
+        }
+        assert_eq!(State::load(&e.paths()).known(Surface::Code), [key(A), key(C)]);
+        e.tasks(B, &[], 900_000);
+        e.sync();
+        for p in [A, B, C] {
+            assert_eq!(e.task_ids(p), ["t1", "t2"]);
+            assert_eq!(e.read(p, &x)["title"], "x");
+        }
+    }
+}
+
 #[test]
 fn collection_write_skipped_at_apply_keeps_the_old_base() {
     let e = Env::new();
@@ -732,7 +761,13 @@ fn the_open_account_is_the_one_signed_in_to() {
     assert_eq!((app.open_account.as_deref(), app.open_org.as_deref()), (Some(B.0), None));
     assert!(app.showing(&list(B)) && app.showing(&list((B.0, A.1))) && !app.showing(&list(A)));
     assert!(app.loaded(&list(A)) && app.loaded(&list(B)));
+    // Claude waits on its sign-in page, as after `cc-same add`: nothing is open.
+    fs::write(e.user_data.join("config.json"), "{}").unwrap();
+    let app = desktop::detect(&running(true));
+    assert_eq!((&app.open_account, &app.open_org), (&None, &None));
+    assert!(app.loaded(&list(A)));
     // Closed: nothing is open.
+    activate(&e, A);
     let app = desktop::detect(&running(false));
     assert_eq!((app.open_account, app.open_org), (None, None));
 }
@@ -772,6 +807,37 @@ fn an_organization_that_is_not_open_is_kept_in_step() {
     assert_eq!(loaded(&ctx), [false, false, true]);
 }
 
+/// Claude was closed when it was switched from B to A, and B was removed. When Claude opens, the
+/// newest line in its log is still about B: that does not bring B's folder back. Nor does it when
+/// Claude opens on its sign-in page.
+#[test]
+fn a_removed_account_is_not_brought_back_by_an_old_log_line() {
+    let e = Env::new();
+    e.record(A, &uid(), 100_000, json!({}));
+    e.code(B);
+    e.sync();
+    activate(&e, B);
+    fs::write(e.user_data.join("config.json"), json!({"lastKnownAccountUuid": A.0}).to_string()).unwrap();
+    accounts::remove(&e.ctx(), B.0, true).unwrap();
+    let sessions = e.user_data.join(Surface::Code.dir_name());
+    let opened = Ctx::new(
+        e.paths(),
+        Config::default(),
+        FakeDesktop { running: Some(true), ..Default::default() },
+        LogSink::Silent,
+    );
+    let create = || watch::ensure_active_partition(&opened, &desktop::detect(&opened), &State::load(&opened.paths));
+    create();
+    assert!(!sessions.join(B.0).exists());
+    fs::write(e.user_data.join("config.json"), "{}").unwrap();
+    create();
+    assert!(!sessions.join(B.0).exists());
+    // One that is signed in to gets its folder.
+    activate(&e, C);
+    create();
+    assert!(sessions.join(C.0).join(C.1).is_dir());
+}
+
 /// After days of running, the line about the account in use sits far back in `main.log`. It
 /// still wins over an older log file's line about another account.
 #[test]
@@ -800,7 +866,6 @@ fn a_line_far_back_in_the_log_still_counts() {
     );
     let app = desktop::detect(&ctx);
     assert_eq!(app.pairs.iter().collect::<Vec<_>>(), [&(A.0.to_string(), A.1.to_string())]);
-    assert_eq!(app.open_account.as_deref(), Some(A.0));
 }
 
 /// Claude runs the whole time; the active account is read the real way, from its config.json

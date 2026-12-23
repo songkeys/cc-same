@@ -758,12 +758,15 @@ impl Store {
         next.map(|s| s.account.clone())
     }
 
-    /// Take an account off the list, forgetting the sign-in kept for it.
-    pub fn remove_account(&mut self, account: String, cx: &mut Context<Self>) {
+    /// Remove an account: the sign-in kept for it and, with `sessions`, its sessions as well.
+    pub fn remove_account(&mut self, account: String, sessions: bool, cx: &mut Context<Self>) {
         let name = self.account_name(&account);
-        self.run_task(Busy::Saving, cx, move |ctx| {
-            accounts::remove(ctx, &account)?;
-            Ok(tf("toast.removed", &[("account", &name)]))
+        self.run_task(Busy::Saving, cx, move |ctx| match accounts::remove(ctx, &account, sessions) {
+            Ok(_) => Ok(tf(if sessions { "toast.removed" } else { "toast.forgotten" }, &[("account", &name)])),
+            Err(e) if e.downcast_ref::<ListRefused>() == Some(&ListRefused::InUse) => {
+                anyhow::bail!("{}", t("remove.in_use"))
+            }
+            Err(e) => Err(e),
         });
     }
 

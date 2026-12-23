@@ -61,12 +61,11 @@ pub fn detect(ctx: &Ctx) -> AppState {
     if let Some(init) = last_init(ctx) {
         init_marker = Some(init.marker);
         if ctx.fake.active.is_none() {
-            // The newest line can predate the last sign-in (it may sit in an older log file), so
-            // it only names the organization of the account signed in to.
+            // The newest line can predate the last sign-in (it may sit in an older log file) or a
+            // sign-out, so it only names the organization of the account signed in to.
             match &mut open {
                 Some((acct, org)) if *acct == init.acct => *org = Some(init.org.clone()),
-                Some(_) => {}
-                None => open = Some((init.acct.clone(), Some(init.org.clone()))),
+                _ => {}
             }
             // The log cuts its times to the second.
             match since.zip(init.at).map(|(since, at)| at >= since.floor()) {

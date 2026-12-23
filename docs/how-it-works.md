@@ -129,7 +129,8 @@ For every session:
 - **One run at a time**, via an exclusive lock (`flock` / `LockFileEx`) on `<state>/lock`.
 - **What it remembers is kept.** `<state>/state.json` holds which indexes were synced before, the
   collection files' contents at the last sync and the baseline snapshot's ID. When it is there but
-  cannot be read, nothing is synced, and it is never saved over, until it can be read again.
+  cannot be read, nothing is synced, and it is never saved over, until it can be read again. An
+  index whose folder is gone is forgotten: when its account comes back, it joins like a new one.
 - **Re-checking.** While applying, Desktop's state is re-checked every 250 ms, in case it launches
   or switches accounts mid-run.
 
@@ -292,9 +293,13 @@ Same kept sign-ins, are shown apart until Claude signs in to them once more.
 - An account can **sit out** of Next Account (`cc-same disable`, or the check mark in its row's
   menu) and still be switched to by name, or **move** to another number (`cc-same move`), trading
   places with the account that had it.
-- **Removing** an account (`cc-same remove`, or its row's menu) forgets the sign-in kept for it. Its
-  sessions stay; the account Claude is signed in to cannot be removed, since it would join again at
-  once.
+- **Removing** an account (`cc-same remove`, or its row's menu) forgets the sign-in kept for it and
+  moves its folder from `claude-code-sessions` to `<state>/trash/<time>/code/<account>`. Moved back
+  within 30 days, its sessions sync again. The other accounts keep their copies, and the question
+  before it says how many sessions have no other copy. With the box in the window unticked, or
+  `--keep-sessions`, only the sign-in is forgotten. The account Claude is signed in to cannot be
+  removed, since it would join again at once. One that Claude just left has to wait a moment, as
+  Claude may still be saving its sessions.
 
 ### Plan usage
 

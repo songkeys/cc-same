@@ -245,7 +245,7 @@ pub struct Plan {
     pub notes: Vec<String>,
     /// Changes waiting because Desktop has that index loaded, per partition key.
     pub deferred: BTreeMap<String, usize>,
-    /// surface -> collection file -> member key (or `__group__`) -> merged value.
+    /// surface -> collection file -> member key (or [`GROUP`](crate::config::GROUP)) -> merged value.
     pub bases: BTreeMap<Surface, BTreeMap<String, BTreeMap<String, Value>>>,
     pub members: BTreeMap<Surface, Vec<Partition>>,
     /// Sessions copied into an index Desktop has loaded (visible after a restart).

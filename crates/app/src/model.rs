@@ -122,6 +122,10 @@ pub struct Account {
     pub usage: Option<PlanUse>,
     /// Claude keeps session lists for it (an account that just joined may have none yet).
     pub has_lists: bool,
+    /// Sessions no other account has a copy of.
+    pub only_here: usize,
+    /// Any account can be removed but the one Claude is signed in to.
+    pub removable: bool,
 }
 
 /// What an account last used of its plan, when Claude last read it.
@@ -293,8 +297,9 @@ pub fn accounts(ov: &Overview) -> Vec<Account> {
         None => Login::Unknown,
     };
     let now = cc_same_core::fsx::now_secs();
+    let code = ov.surface(Surface::Code);
     let mut groups: Vec<Vec<&PartitionView>> = Vec::new();
-    for p in ov.surface(Surface::Code).map(|c| c.partitions.as_slice()).unwrap_or_default() {
+    for p in code.map(|c| c.partitions.as_slice()).unwrap_or_default() {
         match groups.iter_mut().find(|g| g[0].part.acct == p.part.acct) {
             Some(group) => group.push(p),
             None => groups.push(vec![p]),
@@ -331,6 +336,8 @@ pub fn accounts(ov: &Overview) -> Vec<Account> {
             sits_out: slot.is_some_and(|s| s.disabled),
             usage: ov.usage.get(acct).and_then(|u| PlanUse::of(u, now, open)),
             has_lists: !lists.is_empty(),
+            only_here: code.and_then(|c| c.only_in.get(acct).copied()).unwrap_or(0),
+            removable: logins.signed_in.as_deref() != Some(acct),
             id: acct.to_string(),
         }
     };
@@ -471,6 +478,8 @@ mod tests {
             sits_out: false,
             usage: None,
             has_lists: true,
+            only_here: 0,
+            removable: true,
         }
     }
 
@@ -520,7 +529,12 @@ mod tests {
                 ..AppState::default()
             },
             labels: Default::default(),
-            surfaces: vec![SurfaceView { surface: Surface::Code, partitions, union: 201 }],
+            surfaces: vec![SurfaceView {
+                surface: Surface::Code,
+                partitions,
+                union: 201,
+                only_in: [(ADA.to_string(), 95), (BOB.to_string(), 106)].into(),
+            }],
             plan: PlanView::default(),
             warnings: Vec::new(),
             retention: Default::default(),
@@ -555,7 +569,10 @@ mod tests {
         // Claude closed: nothing is open.
         ov.app.running = false;
         ov.app.open_account = None;
-        assert!(accounts(&ov).iter().all(|a| !a.open));
+        let rows = accounts(&ov);
+        assert!(rows.iter().all(|a| !a.open));
+        // Bob is still signed in, so only Ada can be removed; nobody else has her sessions yet.
+        assert_eq!(rows.iter().map(|a| (a.removable, a.only_here)).collect::<Vec<_>>(), [(true, 95), (false, 106)]);
         // One account in two organizations still has two lists to keep in step.
         let mut ov = two_accounts_in_two_orgs(None);
         ov.surfaces[0].partitions.retain(|p| p.part.acct == BOB);
