@@ -1,7 +1,7 @@
 //! Switching the account Claude Desktop is signed in to.
 //!
 //! Desktop keeps one sign-in: the claude.ai web session (its cookies and the site's storage) and
-//! the tokens it caches in `config.json`, all encrypted with a key in this Mac's login keychain.
+//! the tokens it caches in `config.json`, all encrypted with a key in the system's keychain.
 //! To switch, Claude quits, the sign-in in use is set aside in `<state>/logins/<account>`, the
 //! target's is put back where it was, and Claude starts again. The files move as they are:
 //! nothing is decrypted, read, refreshed or sent anywhere. Nobody signs out either, since that
@@ -46,9 +46,9 @@ const UPDATE_TIMEOUT: Duration = Duration::from_secs(180);
 /// A sign-in unused for this long has probably expired on the server.
 pub const EXPIRES_AFTER_DAYS: f64 = 28.0;
 
-/// Whether switching is available on this system: macOS for now.
+/// Whether switching is available on this system: on macOS, and on Linux with Anthropic's package.
 pub fn supported() -> bool {
-    cfg!(target_os = "macos")
+    desktop::can_restart()
 }
 
 /// A sign-in set aside, ready to switch to.

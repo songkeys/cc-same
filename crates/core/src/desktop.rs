@@ -274,6 +274,11 @@ pub fn wait_for_update(ctx: &Ctx, timeout: Duration) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Whether Claude can be quit and started again on this system.
+pub fn can_restart() -> bool {
+    process::can_launch()
+}
+
 /// Start Claude.
 pub fn launch(ctx: &Ctx) -> anyhow::Result<()> {
     if ctx.fake.running.is_some() {
@@ -517,6 +522,11 @@ mod process {
     }
 
     #[cfg(target_os = "macos")]
+    pub fn can_launch() -> bool {
+        true
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn launch() -> anyhow::Result<()> {
         use anyhow::Context as _;
         let status = std::process::Command::new("/usr/bin/open")
@@ -528,46 +538,125 @@ mod process {
         Ok(())
     }
 
-    #[cfg(not(target_os = "macos"))]
+    /// What starts Claude on Linux, as its menu entry does.
+    #[cfg(target_os = "linux")]
+    const COMMAND: &str = "claude-desktop";
+
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Role {
+        Main,
+        /// The network service that writes Claude's cookies is one of them.
+        Helper,
+    }
+
+    /// What a process is to Claude, by its name and command line. The official package runs as
+    /// `claude-desktop`; community builds run as `Claude`, or as Electron with claude-desktop on its
+    /// command line. Claude's crash reporter, which stays behind once Claude has quit, and Claude
+    /// Code (`claude`) are neither. A process that has ended, but that its parent has not noted
+    /// yet, has no command line left.
+    #[cfg(target_os = "linux")]
+    pub fn role(name: &str, command: impl FnOnce() -> Vec<u8>) -> Option<Role> {
+        let electron = name == "electron";
+        if !electron && name != "Claude" && !name.starts_with("claude-desktop") {
+            return None;
+        }
+        let command = command();
+        let has = |text: &[u8]| command.windows(text.len()).any(|w| w == text);
+        if command.is_empty() || (electron && !has(b"claude-desktop")) {
+            return None;
+        }
+        // Chromium starts each of its helpers with one.
+        Some(if has(b"--type=") { Role::Helper } else { Role::Main })
+    }
+
+    /// This user's processes that are Claude's; `None` when the table cannot be read.
+    #[cfg(target_os = "linux")]
+    fn pids(wanted: &[Role]) -> Option<Vec<i32>> {
+        use std::os::unix::fs::MetadataExt as _;
+        let me = unsafe { libc::geteuid() };
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else { continue };
+            if !entry.metadata().is_ok_and(|md| md.uid() == me) {
+                continue;
+            }
+            let path = entry.path();
+            let name = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
+            let command = || std::fs::read(path.join("cmdline")).unwrap_or_default();
+            if role(name.trim_end(), command).is_some_and(|role| wanted.contains(&role)) {
+                found.push(pid);
+            }
+        }
+        Some(found)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn desktop_running() -> Option<bool> {
+        pids(&[Role::Main]).map(|found| !found.is_empty())
+    }
+
+    /// Claude or any of its helpers.
+    #[cfg(target_os = "linux")]
+    pub fn app_running() -> bool {
+        pids(&[Role::Main, Role::Helper]).is_none_or(|found| !found.is_empty())
+    }
+
+    /// SIGTERM to Claude itself, which then takes its helpers along.
+    #[cfg(target_os = "linux")]
+    pub fn ask_to_quit() {
+        for pid in pids(&[Role::Main]).unwrap_or_default() {
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+    }
+
+    /// Whether Claude can be started: community builds go by other names.
+    #[cfg(target_os = "linux")]
+    pub fn can_launch() -> bool {
+        std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(COMMAND).is_file()))
+    }
+
+    /// Start Claude in a session of its own: it must not end with the terminal CC Same runs in, nor
+    /// get its Ctrl-C.
+    #[cfg(target_os = "linux")]
+    pub fn launch() -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+        let mut claude = Command::new(COMMAND);
+        claude.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let own_session = || match unsafe { libc::setsid() } {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        };
+        let mut claude = unsafe { claude.pre_exec(own_session) }.spawn().context("starting Claude")?;
+        // Until its end is noted, a process that has ended stays in the table.
+        std::thread::spawn(move || claude.wait());
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub fn app_running() -> bool {
         desktop_running().unwrap_or(true)
     }
 
+    /// On Linux the system's package manager updates Claude.
     #[cfg(not(target_os = "macos"))]
     pub fn updating() -> bool {
         false
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     pub fn ask_to_quit() {}
 
-    #[cfg(not(target_os = "macos"))]
-    pub fn launch() -> anyhow::Result<()> {
-        anyhow::bail!("starting Claude is not supported on this system yet")
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn can_launch() -> bool {
+        false
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn desktop_running() -> Option<bool> {
-        // The official package runs as `claude-desktop`. Community builds run as `Claude`, or as
-        // Electron with claude-desktop on its command line. The Claude Code CLI (`claude`) is
-        // deliberately not matched.
-        let entries = std::fs::read_dir("/proc").ok()?;
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let Some(pid) = name.to_str().filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else { continue };
-            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-            let comm = comm.trim();
-            if comm == "claude-desktop" || comm == "Claude" {
-                return Some(true);
-            }
-            if comm == "electron" || comm.starts_with("claude") {
-                let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-                if String::from_utf8_lossy(&cmd).contains("claude-desktop") {
-                    return Some(true);
-                }
-            }
-        }
-        Some(false)
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub fn launch() -> anyhow::Result<()> {
+        anyhow::bail!("starting Claude is not supported on this system yet")
     }
 
     #[cfg(windows)]
@@ -789,6 +878,26 @@ mod tests {
         let other =
             b"/Applications/GitHub Desktop.app/Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt";
         assert!(!process::is_updater(other));
+    }
+
+    /// What /proc gives for the official package (19.56994.1) and for community builds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn claude_and_its_helpers_are_told_from_what_can_outlive_them() {
+        use process::Role::{Helper, Main};
+        let role = |name: &str, command: &str| process::role(name, || command.replace(' ', "\0").into_bytes());
+        let claude = "/usr/lib/claude-desktop/claude-desktop";
+        assert_eq!(role("claude-desktop", claude), Some(Main));
+        assert_eq!(role("claude-desktop", &format!("{claude} claude://code/new")), Some(Main));
+        assert_eq!(role("claude-desktop", &format!("{claude} --type=zygote --no-zygote-sandbox")), Some(Helper));
+        // One that Chromium forked and renamed has spaces between its arguments.
+        let renderer = format!("{claude} --type=renderer --lang=en-US").into_bytes();
+        assert_eq!(process::role("claude-desktop", || renderer), Some(Helper));
+        assert_eq!(role("claude-desktop", ""), None, "ended, not cleaned up yet");
+        assert_eq!(role("electron", "/usr/bin/electron /usr/lib/claude-desktop/app.asar"), Some(Main));
+        assert_eq!(role("electron", "/usr/bin/electron /usr/lib/other/app.asar"), None);
+        assert_eq!(role("chrome_crashpad", "/usr/lib/claude-desktop/chrome_crashpad_handler --no-rate-limit"), None);
+        assert_eq!(role("claude", "claude --plugin-dir /usr/lib/claude-desktop/resources"), None);
     }
 
     const ACCT: &str = "aaaaaaaa-0000-4000-8000-000000000001";
