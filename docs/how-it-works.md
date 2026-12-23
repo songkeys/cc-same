@@ -227,10 +227,10 @@ and can be undone with **Undo** or `cc-same retention --undo`. Don't set `cleanu
 Claude Desktop keeps one sign-in: the claude.ai web session (the `Cookies` database and the
 `Local Storage`, `Session Storage`, `IndexedDB` and `WebStorage` folders) and the tokens it caches
 in `config.json` (`oauth:tokenCache`, `oauth:tokenCacheV2`, `lastKnownAccountUuid`), all encrypted
-with a key in the login keychain. Signing out ends that sign-in on the server, so switching by
-signing out and in again loses it.
+with a key in the login keychain (macOS) or the desktop's keyring (Linux). Signing out ends that
+sign-in on the server, so switching by signing out and in again loses it.
 
-CC Same switches without signing out (macOS for now):
+CC Same switches without signing out (macOS and Linux for now):
 
 1. It asks Claude to quit, the way the Dock does (through AppKit, which needs no "control Claude"
    permission; on a signal Claude quits without its question), waits for it and its helpers to
@@ -240,19 +240,21 @@ CC Same switches without signing out (macOS for now):
    (`vetoed by before-quit interceptor`, then `[updater-guard] restart deferred` for Wait for
    Claude). While Claude asks, CC Same says so and can stop waiting (Cancel in Claude leaves no
    trace to read; after ten minutes it gives up anyway); when the answer is to wait, it waits as
-   long as the work takes. Stopping changes nothing.
+   long as the work takes. Stopping changes nothing. On Linux Claude quits without asking, so the
+   window says beforehand that its work stops.
 2. It moves Claude's sign-in, as it is, to `<state>/logins/<account>` (a rename on the same disk;
    the account is `lastKnownAccountUuid`), and moves the target account's back in its place: the
    files as they were, and the `config.json` keys written back in Claude's own format.
    `bridge-state.json`, tied to the old account, is dropped; Claude makes it again.
 3. It starts Claude again if it was running. So does a switch that fails after Claude quit, with
    nothing changed. A switch from the window or the menu bar opens Claude even when it was closed;
-   `cc-same switch` leaves a closed Claude closed.
+   `cc-same switch` leaves a closed Claude closed. On Linux it runs `claude-desktop`, the command of
+   Anthropic's package; where there is none, as with some community builds, switching is off.
 
 Nothing is decrypted, read, refreshed or sent anywhere: Claude's own files move between two
-folders on the same Mac. Tokens rotate while Claude runs, so the sign-in being left is saved afresh
-at every switch, and a saved copy is put back only once. Every move is written to a journal first:
-a failed switch is undone, and one cut short (a crash) is undone or finished the next time.
+folders on the same computer. Tokens rotate while Claude runs, so the sign-in being left is saved
+afresh at every switch, and a saved copy is put back only once. Every move is written to a journal
+first: a failed switch is undone, and one cut short (a crash) is undone or finished the next time.
 
 To add an account, CC Same sets the current sign-in aside and restarts Claude on its sign-in page;
 signing in there goes through Anthropic's own flow as usual, and CC Same takes note once Claude has

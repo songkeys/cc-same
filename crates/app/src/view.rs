@@ -42,6 +42,10 @@ use std::time::Duration;
 
 actions!(cc_same, [Refresh, SyncNow, OpenSettings]);
 
+/// On Linux, Claude can only be asked to quit with a signal, and then it doesn't ask first whether
+/// to stop its work in progress.
+const QUITS_WITHOUT_ASKING: bool = cfg!(target_os = "linux");
+
 pub struct UniApp {
     store: Entity<Store>,
     /// The account under the pointer, in the list or in the picture.
@@ -198,10 +202,11 @@ impl UniApp {
     /// picked, when they did.
     pub fn confirm_sign_in(&mut self, expected: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.clone();
-        let current = {
+        let (current, running) = {
             let store = store.read(cx);
-            let signed_in = store.overview.as_ref().and_then(|o| o.logins.signed_in.clone());
-            signed_in.map(|id| store.account_name(&id))
+            let overview = store.overview.as_ref();
+            let signed_in = overview.and_then(|o| o.logins.signed_in.clone());
+            (signed_in.map(|id| store.account_name(&id)), overview.is_some_and(|o| o.app.running))
         };
         window.open_alert_dialog(cx, move |alert, _, cx| {
             let muted = cx.theme().muted_foreground;
@@ -212,6 +217,7 @@ impl UniApp {
             let description = v_flex()
                 .gap_2()
                 .child(body)
+                .when(running && QUITS_WITHOUT_ASKING, |el| el.child(t("switch.stops_work")))
                 .when_some(current.as_ref(), |el, name| el.child(tf("signin.keeps", &[("account", name)])))
                 .child(div().pt_1().text_size(rems(0.846)).text_color(muted).child(t("signin.tip")));
             let (store, expected) = (store.clone(), expected.clone());
@@ -255,6 +261,7 @@ impl UniApp {
             let description = v_flex()
                 .gap_2()
                 .child(tf(body, &[("account", &name)]))
+                .when(running && QUITS_WITHOUT_ASKING, |el| el.child(t("switch.stops_work")))
                 .when_some(current.as_ref(), |el, current| el.child(tf("signin.keeps", &[("account", current)])))
                 .when(saved.stale(), |el| {
                     el.child(div().pt_1().text_size(rems(0.846)).text_color(muted).child(t("account.stale")))

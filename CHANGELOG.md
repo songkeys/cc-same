@@ -5,6 +5,12 @@ Settings › Updates.
 
 ## Unreleased
 
+### Added
+
+- **Account switching on Linux.** With Anthropic's Claude Desktop for Linux, the window, the tray
+  menu and `cc-same switch` now switch accounts as they do on a Mac. Claude for Linux doesn't ask
+  before it quits, so finish what it is working on first.
+
 ### Fixed
 
 - **The background agent used the CPU with nothing to do.** It read the time of every session file

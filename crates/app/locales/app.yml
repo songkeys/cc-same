@@ -2315,6 +2315,17 @@ _version: 2
   es: "Claude se cierra y vuelve a abrirse con la sesión de %{account}."
   pt-BR: "O Claude fecha e abre de novo, conectado como %{account}."
   ru: "Claude закроется и снова откроется, уже в аккаунте %{account}."
+"switch.stops_work":
+  en: "Anything Claude is working on stops."
+  zh-CN: "Claude 正在进行的工作会中断。"
+  zh-TW: "Claude 正在進行的工作會中斷。"
+  ja: "Claude が作業中の場合、その作業は中断されます。"
+  ko: "Claude가 진행 중인 작업은 중단됩니다."
+  fr: "Tout travail en cours dans Claude s’arrête."
+  de: "Laufende Arbeit in Claude wird abgebrochen."
+  es: "Lo que Claude esté haciendo se detiene."
+  pt-BR: "O que o Claude estiver fazendo é interrompido."
+  ru: "Текущая работа Claude прервётся."
 "switch.confirm_body_closed":
   en: "Claude opens, signed in to %{account}."
   zh-CN: "Claude 会打开，登录的是 %{account}。"
