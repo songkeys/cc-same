@@ -122,6 +122,9 @@ For every session:
 - **Hands off the unexpected.** Symlinks are never followed. Records whose `sessionId` does not
   match their file name, or that cannot be parsed, are left alone.
 - **One run at a time**, via an exclusive lock (`flock` / `LockFileEx`) on `<state>/lock`.
+- **What it remembers is kept.** `<state>/state.json` holds which indexes were synced before, the
+  collection files' contents at the last sync and the baseline snapshot's ID. When it is there but
+  cannot be read, nothing is synced, and it is never saved over, until it can be read again.
 - **Re-checking.** While applying, Desktop's state is re-checked every 250 ms, in case it launches
   or switches accounts mid-run.
 
